@@ -110,11 +110,11 @@ def test_a_person_dismissing_a_pair_after_it_went_away_takes_back_the_credit() -
     assert ledger.pairs[pair().key].state == "dismissed" and ledger.pairs[pair().key].settled == 3
 
 
-def test_a_duplicate_left_unjudged_stays_open() -> None:
+def test_a_duplicate_left_unjudged_awaits_recheck() -> None:
     ledger = PullLedger().advance([push("a" * 40, finding("duplicate"))], run="1")
     deferred = Finding(candidate=pair(), deferred=True)
     ledger = ledger.advance([push("b" * 40, deferred)], run="2")
-    assert ledger.count("open") == 1
+    assert ledger.count("awaiting-recheck") == 1
 
 
 def test_only_the_scope_that_found_a_duplicate_can_keep_it_out() -> None:
@@ -127,8 +127,8 @@ def test_only_the_scope_that_found_a_duplicate_can_keep_it_out() -> None:
     )
     assert ledger.pairs[pair().key].scope == "cross-repository"
     partial = ledger.advance([push("b" * 40)], run="2", scopes=["local"])
-    assert partial.count("open") == 1 and partial.count("not-reported") == 0
-    assert headline(partial).startswith("**1 duplicate caught**")
+    assert partial.count("awaiting-recheck") == 1 and partial.count("not-reported") == 0
+    assert headline(partial).startswith("**1 previous finding awaiting recheck**")
     complete = partial.advance([push("c" * 40), push("c" * 40)], run="3", scopes=["local", "cross-repository"])
     assert complete.pairs[pair().key] == Pair(
         new="clip",
@@ -154,8 +154,8 @@ def test_a_duplicate_from_a_ledger_saved_before_scopes_stays_open_until_there_is
     legacy = PullLedger.read(f"<!-- dry-lint-ledger {json.dumps(saved)} -->")
     assert legacy.pairs[pair().key].scope is None
     partial = legacy.advance([push("b" * 40)], run="2", scopes=["local"])
-    assert (partial.count("open"), partial.count("not-reported")) == (1, 0)
-    assert headline(partial).startswith("**1 duplicate caught**")
+    assert (partial.count("awaiting-recheck"), partial.count("not-reported")) == (1, 0)
+    assert headline(partial).startswith("**1 previous finding awaiting recheck**")
     assert partial.advance([push("c" * 40)], run="3").count("not-reported") == 0
     reported = partial.advance(
         [push("d" * 40), push("d" * 40, finding("duplicate"))], run="4", scopes=["local", "cross-repository"]
@@ -320,7 +320,7 @@ def test_returning_and_unjudged_pairs_do_not_receive_cleanup_credit() -> None:
     ledger = ledger.advance([push("c" * 40, finding("duplicate"))], run="3")
     ledger = ledger.advance([push("d" * 40, Finding(candidate=pair(), deferred=True))], run="4")
     shown = render(ledger)
-    assert "| **0 pairs** | **1 pair** | **0 pairs** |" in unspread(shown)
+    assert "1 previously reported pair awaiting recheck" in shown
     assert "pair cleaned up**" not in shown
 
 

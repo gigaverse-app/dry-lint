@@ -5,8 +5,7 @@ The ledger: what dry-lint has cost and caught, across a pull request's pushes an
   the way CI-esta carries its snapshot. It needs no cache, so losing one loses nothing. Each run adds its figures
   once: runs are counted by id and attempt, so posting the same run again changes nothing.
 - **No longer reported** means a completed scope no longer lists the pair. It proves neither removal nor
-  consolidation: a revert or retrieval change has the same symptom. Unjudged pairs and uncompleted scopes stay
-  open. Old disappearance-based kept-out claims are normalized on read and earn no cleanup credit.
+  consolidation: a revert or retrieval change has the same symptom. Earlier function findings await recheck when their pair is unjudged or their scope did not run. Old disappearance-based kept-out claims are normalized on read and earn no cleanup credit.
 - **An accepted baseline pair this pull request cleaned up** (`report.backlog`: a side removed, or judged `separate`
   now) is backlog, kept apart from missing findings: that debt was already in the codebase. Each baseline
   check restates the whole list, so a pair that comes back drops out. The baseline and its badge move only with the
@@ -129,7 +128,7 @@ class Pair(BaseModel):
     kind: Literal["function", "model"] = "function"
     existing: str
     found: int = Field(description="The push that first reported it.")
-    state: Literal["open", "not-reported", "dismissed"] = "open"
+    state: Literal["open", "awaiting-recheck", "not-reported", "dismissed"] = "open"
     settled: int | None = Field(default=None, description="The push that kept it out or dismissed it.")
     scope: str | None = Field(default=None, description="The report scope that found it; None in older ledgers.")
     lines: int = Field(default=0, description="Lines in the new function when last reported.")
@@ -242,12 +241,17 @@ class PullLedger(Versioned):
                     before_commit=True,
                 )
         for key, pair in ledger.pairs.items():
-            if key in reported or key in unjudged:
+            if key in reported:
                 continue
-            if key in settled_by_rule and pair.state != "dismissed":  # a person's decision, even after the fact
+            if key in settled_by_rule and key not in unjudged and pair.state != "dismissed":
                 pair.state, pair.settled = "dismissed", ledger.pushed
-            elif pair.state == "open" and pair.scope in (models_completed if pair.kind == "model" else completed):
-                pair.state, pair.settled = "not-reported", ledger.pushed
+            elif pair.state in ("open", "awaiting-recheck"):
+                checked = pair.scope in (models_completed if pair.kind == "model" else completed)
+                if checked and key not in unjudged:
+                    pair.state, pair.settled = "not-reported", ledger.pushed
+                elif pair.kind == "function":
+                    # Keep the recorded verdict as history until a scan can confirm or settle it.
+                    pair.state = "awaiting-recheck"
         checked_backlogs = {
             kind
             for report in reports
@@ -338,6 +342,8 @@ def headline(ledger: PullLedger) -> str:
             f"{backlog}**{plural(still, 'duplicate')} caught** {tally.spent()}, {across}. "
             "Consolidation requires source review."
         )
+    if pending := ledger.count("awaiting-recheck"):
+        return f"{backlog}**{plural(pending, 'previous finding')} awaiting recheck** {tally.spent()}, {across}."
     if ledger.backlog_count():
         return f"**{plural(ledger.backlog_count(), 'accepted backlog pair')} cleaned up** {tally.spent()}, {across}."
     if tally.models:
@@ -347,7 +353,7 @@ def headline(ledger: PullLedger) -> str:
     return f"**{plural(tally.functions, 'function')} checked, nothing duplicated**, {tally.spent()}, {across}."
 
 
-ICONS = {"not-reported": "⚪", "open": "🟡", "dismissed": "⚪"}
+ICONS = {"awaiting-recheck": "⏳", "not-reported": "⚪", "open": "🟡", "dismissed": "⚪"}
 # GitHub sizes a comment's tables to their content. A wide spacer floated into each cell, which GitHub then caps at
 # the comment's width, stretches a table across the comment on any screen while adding only one pixel of height.
 # It floats right: GitHub pads a floated image by 20px on the side away from its float, and padding past the left
@@ -368,6 +374,7 @@ def pair_line(pair: Pair) -> str:
     where = {
         "not-reported": f"no longer reported in push {pair.settled}",
         "open": "still reported",
+        "awaiting-recheck": "previously reported, awaiting recheck",
         "dismissed": f"dismissed by a person's decision in push {pair.settled}",
     }[pair.state]
     return f"{ICONS[pair.state]} {pair.concept()} · found in push {pair.found}, {where}"
@@ -406,6 +413,8 @@ def render(ledger: PullLedger, repository: "RepositoryLedger | None" = None, com
         "| " + " | ".join(cells) + " |",
         "",
     ]
+    if pending := ledger.count("awaiting-recheck"):
+        lines += [f"⏳ **{plural(pending, 'previously reported pair')} awaiting recheck.**", ""]
     if tally.model_codebase or any(pair.kind == "model" for pair in ledger.pairs.values()):
         lines += [
             "| Model ownership reviews | Still open | Resolved | Dismissed |",

@@ -396,7 +396,7 @@ def test_a_failed_peer_scope_does_not_claim_its_earlier_duplicate_was_kept_out(t
         [*common, "--findings", "0", "--run", "2", "--report", f"local={local_json}"],
         transport=httpx.MockTransport(fake),
     )
-    assert (ledger_of(fake).count("open"), ledger_of(fake).count("not-reported")) == (1, 0)
+    assert (ledger_of(fake).count("awaiting-recheck"), ledger_of(fake).count("not-reported")) == (1, 0)
     assert "kept out of the codebase**" not in fake.stickies()[0]
 
 

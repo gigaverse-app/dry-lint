@@ -29,6 +29,10 @@ WHY_LIMIT = 600
 # Each state's heading, in the order the table shows them, and what it means for the reader.
 GROUPS = {
     "open": ("🔴 Still duplicated", "the judge found one concept at or above the reporting bar"),
+    "awaiting-recheck": (
+        "⏳ Awaiting recheck",
+        "previously reported; the score and reason are from the earlier verdict",
+    ),
     "not-reported": (
         "⚪ No longer reported",
         "absent from the latest scan; removal or consolidation is not established",
