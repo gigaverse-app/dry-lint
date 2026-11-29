@@ -108,7 +108,7 @@ async function load() {
   if (!view.after) document.querySelector('.scroll-hint').textContent = 'Scroll sideways to compare both columns.';
   document.querySelectorAll('#comparison > .head').forEach((head, i) => fillHead(head, sources[i]));
   const verdict = evidence.verdict;
-  const outcomes = {'kept-out':'No longer reported',open:'Still tangled','awaiting-recheck':'Previously reported · awaiting recheck',dismissed:'Dismissed',
+  const outcomes = {'kept-out':'No longer reported','not-reported':'No longer reported',open:'Still tangled','awaiting-recheck':'Previously reported · awaiting recheck',dismissed:'Dismissed',
     'below threshold': verdict?.label === 'separate' ? 'Not reported: judged separate' : 'Not reported: low confidence',
     separate:'Not reported: judged separate',unjudged:'Not judged',deferred:'Judgment deferred'};
   byId('outcome').textContent = outcomes[data.state] ?? 'Not recorded';

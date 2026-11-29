@@ -47,10 +47,11 @@ test('versioned links preserve Unicode judgments and reject invalid envelopes', 
 });
 
 test('an After column appears only when a cleanup was recorded', () => {
-  for (const state of ['below threshold', 'open', 'dismissed', 'deferred', 'unjudged']) {
+  for (const state of ['below threshold', 'open', 'awaiting-recheck', 'dismissed', 'deferred', 'unjudged']) {
     assert.equal(layout({state, result: null}).after, false);
   }
   assert.equal(layout({state: 'kept-out', result: null}).after, true);  // cleaned, survivor not identified
+  assert.equal(layout({state: 'not-reported', result: null}).after, true);
   assert.equal(layout({state: 'kept-out', result: source}).after, true);
 });
 

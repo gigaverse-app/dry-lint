@@ -496,3 +496,65 @@ def test_the_basket_splits_backlog_from_duplicates_found_here() -> None:
     shown = unspread(render(ledger))
     assert "| **1 pair** | **0 pairs** | **0 pairs** | **1 pair** |" in shown
     assert "| **2** | | **6** | **1** | **1** | | **1** |" in shown
+
+
+def test_headline_and_history_account_for_awaiting_recheck_alongside_other_outcomes() -> None:
+    first = push(
+        "a" * 40,
+        finding("duplicate"),
+        finding("duplicate", existing="trim"),
+        finding("duplicate", existing="cut"),
+        finding("duplicate", existing="slice"),
+    )
+    ledger = PullLedger().advance([first], run="1")
+    still_and_pending = ledger.advance(
+        [
+            push(
+                "b" * 40,
+                finding("duplicate", existing="trim"),
+                finding("duplicate", existing="cut"),
+                finding("duplicate", existing="slice"),
+                Finding(candidate=pair(), deferred=True),
+            )
+        ],
+        run="2",
+    )
+    assert headline(still_and_pending) == (
+        "**3 duplicates caught** for $0.004 of judging, across 2 checked pushes. "
+        "Consolidation requires source review. 1 previous finding awaiting recheck."
+    )
+    mixed = still_and_pending.advance(
+        [
+            push(
+                "c" * 40,
+                finding("duplicate", existing="trim"),
+                Finding(candidate=pair(), deferred=True),
+                filtered=[pair("cut", filtered="inline ignore")],
+            )
+        ],
+        run="3",
+    )
+    assert headline(mixed) == (
+        "**1 finding no longer reported** for $0.006 of judging, across 3 checked pushes. "
+        "1 duplicate still reported. 1 previous finding awaiting recheck."
+    )
+    shown = render(mixed)
+    kept, still, pending, dismissed = (
+        shown.index(text)
+        for text in (
+            "· found in push 1, no longer reported",
+            "· found in push 1, still reported",
+            "· found in push 1, previously reported, awaiting recheck",
+            "· found in push 1, dismissed by a person's decision",
+        )
+    )
+    assert kept < still < pending < dismissed
+    assert "⏳ awaiting recheck means a previously reported pair could not be rechecked on the latest run." in shown
+    kept_and_pending = mixed.advance(
+        [push("d" * 40, Finding(candidate=pair(), deferred=True))],
+        run="4",
+    )
+    assert headline(kept_and_pending) == (
+        "**2 findings no longer reported** for $0.008 of judging, across 4 checked pushes. "
+        "1 previous finding awaiting recheck."
+    )

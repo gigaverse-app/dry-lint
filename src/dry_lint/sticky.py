@@ -16,7 +16,7 @@ The sticky pull request comment: one comment per pull request, edited in place o
   every push cost, and every duplicate it caught and kept out of the codebase. The previous comment is the only
   state, so a run counts once however often it posts. Name each report's scope (`--report local=local.json
   --report cross-repository=peers.json`) when one run posts several: a scope missing from a run then leaves the
-  duplicates it found open, rather than counting them as kept out.
+  duplicates it found awaiting recheck, rather than counting them as no longer reported.
 - **Never fails the build for lack of permission.** A pull request from a fork gets a read-only token: the
   comment is skipped with a warning, and the annotations and job summary still carry the findings.
 
@@ -245,6 +245,13 @@ def upsert(
         mine = ours(github.comments(repository, number))
         if not mine and findings == 0 and skip_clean:
             return "skipped"
+        before = outcomes(github.commit_messages(repository, number)) if reports else []
+        comparisons = Comparisons(
+            github, repository, expect_head or (reports[0].run.head if reports else ""), viewer_url, number
+        )
+        ledger, rendered = account(mine, list(reports), run, repository_ledger, list(scopes), before, comparisons)
+        if ledger.count("awaiting-recheck"):
+            markdown = markdown.replace(CLEAN, "")
         resolving = (
             findings == 0
             and CLEAN in markdown
@@ -254,19 +261,7 @@ def upsert(
         )
         if resolving:
             note = "\n\n".join(part for part in (RESOLVED, note) if part)
-        before = outcomes(github.commit_messages(repository, number)) if reports else []
-        comparisons = Comparisons(
-            github, repository, expect_head or (reports[0].run.head if reports else ""), viewer_url, number
-        )
-        body = compose(
-            markdown,
-            key,
-            banner,
-            run_url,
-            expect_head,
-            note,
-            account(mine, list(reports), run, repository_ledger, list(scopes), before, comparisons),
-        )
+        body = compose(markdown, key, banner, run_url, expect_head, note, rendered)
         if not mine:
             github.create(repository, number, body)
             return "created"
@@ -288,17 +283,17 @@ def account(
     scopes: list[str] = (),
     before_commit: list[Outcome] = (),
     comparisons: Comparisons | None = None,
-) -> str:
+) -> tuple[PullLedger, str]:
     """
-    The ledger section: the previous comment's ledger with this run added, and what the commits' trailers say the
-    pre-commit hook settled. With copies left by racing runs, the one that counted the most runs wins. Nothing
-    before the first run with a report.
+    The ledger and its rendered section: the previous comment's ledger with this run added, and what the commits'
+    trailers say the pre-commit hook settled. With copies left by racing runs, the one that counted the most runs
+    wins. Empty section before the first run with a report.
     """
     previous = [found for c in mine if (found := PullLedger.read(c.get("body", ""))) is not None]
     start = max(previous, key=lambda found: found.tally.runs, default=PullLedger())
     ledger = start.advance(reports, run, scopes, before_commit)
     review = comparisons.render(ledger, reports) if comparisons else ""
-    return ledger_render(ledger, repository, review) if ledger.tally.runs else ""
+    return ledger, (ledger_render(ledger, repository, review) if ledger.tally.runs else "")
 
 
 def scoped(argument: str) -> tuple[str, Path]:

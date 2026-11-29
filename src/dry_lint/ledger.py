@@ -326,23 +326,28 @@ class PullLedger(Versioned):
 
 def headline(ledger: PullLedger) -> str:
     """The sentence a reader remembers: what this pull request's checks cost, and what they caught."""
-    tally, kept, still = ledger.tally, ledger.count("not-reported"), ledger.count("open")
+    tally = ledger.tally
+    kept, still, pending = ledger.count("not-reported"), ledger.count("open"), ledger.count("awaiting-recheck")
     # Pushes the check ran on: a push before dry-lint's workflow existed, or one it skipped, is not counted.
     across = f"across {ledger.pushed:,} checked pushes" if ledger.pushed > 1 else "on its first checked push"
     backlog = (
         f"**{plural(ledger.backlog_count(), 'accepted backlog pair')} cleaned up.** " if ledger.backlog_count() else ""
     )
+    awaiting = f" {plural(pending, 'previous finding')} awaiting recheck." if pending else ""
     if kept:
         tail = f" {plural(still, 'duplicate')} still reported." if still else ""
         hooked = sum(pair.before_commit for pair in ledger.pairs.values() if pair.state == "not-reported")
         early = f" ({hooked:,} by the pre-commit hook, before commit)" if hooked else ""
-        return f"{backlog}**{plural(kept, 'finding')} no longer reported**{early} {tally.spent()}, {across}.{tail}"
+        return (
+            f"{backlog}**{plural(kept, 'finding')} no longer reported**{early} {tally.spent()}, "
+            f"{across}.{tail}{awaiting}"
+        )
     if still:
         return (
             f"{backlog}**{plural(still, 'duplicate')} caught** {tally.spent()}, {across}. "
-            "Consolidation requires source review."
+            f"Consolidation requires source review.{awaiting}"
         )
-    if pending := ledger.count("awaiting-recheck"):
+    if pending:
         return f"{backlog}**{plural(pending, 'previous finding')} awaiting recheck** {tally.spent()}, {across}."
     if ledger.backlog_count():
         return f"**{plural(ledger.backlog_count(), 'accepted backlog pair')} cleaned up** {tally.spent()}, {across}."
@@ -353,7 +358,7 @@ def headline(ledger: PullLedger) -> str:
     return f"**{plural(tally.functions, 'function')} checked, nothing duplicated**, {tally.spent()}, {across}."
 
 
-ICONS = {"awaiting-recheck": "⏳", "not-reported": "⚪", "open": "🟡", "dismissed": "⚪"}
+ICONS = {"not-reported": "⚪", "open": "🟡", "awaiting-recheck": "⏳", "dismissed": "⚪"}
 # GitHub sizes a comment's tables to their content. A wide spacer floated into each cell, which GitHub then caps at
 # the comment's width, stretches a table across the comment on any screen while adding only one pixel of height.
 # It floats right: GitHub pads a floated image by 20px on the side away from its float, and padding past the left
@@ -451,6 +456,11 @@ def render(ledger: PullLedger, repository: "RepositoryLedger | None" = None, com
         "absence, reverts and dismissals do not count as cleanup. Only verified baseline reductions count. "
         "Push numbers count only the pushes dry-lint checked. 🟡 still reported means the latest checked push "
         "reports the pair; the findings below say whether it blocks this check."
+        + (
+            " ⏳ awaiting recheck means a previously reported pair could not be rechecked on the latest run."
+            if pending
+            else ""
+        )
         + (
             " Accepted backlog pairs count when this pull request removes a side or the judge now finds them "
             "separate; the baseline and its badge change only with the repository's audit."
