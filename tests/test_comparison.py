@@ -58,6 +58,23 @@ def payload(body):
     return json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
 
 
+@pytest.mark.parametrize("deferred", [True, False])
+def test_unjudged_followup_keeps_the_old_reason_without_claiming_a_current_duplicate(deferred):
+    fake = SourceGitHub("private")
+    post(fake, report(HEAD, finding("duplicate", why="old shared closure")), "1")
+    post(fake, report(AFTER, Finding(candidate=pair(), deferred=deferred)), "2")
+    body = fake.stickies()[0]
+    assert "Awaiting recheck (1)" in body and "Still duplicated (1)" not in body
+    assert "old shared closure" in body and f"{HEAD}...{AFTER}" in body
+    ledger = PullLedger.read(body)
+    assert ledger.count("open") == ledger.count("not-reported") == 0
+    assert ledger.count("awaiting-recheck") == 1
+    post(fake, report(AFTER, finding("duplicate", why="rechecked closure")), "3")
+    confirmed = fake.stickies()[0]
+    assert "Still duplicated (1)" in confirmed and "rechecked closure" in confirmed
+    assert "Awaiting recheck (1)" not in confirmed
+
+
 @pytest.mark.parametrize(
     "visibility,status",
     [("private", 200), ("internal", 200), (None, 200), ("public", 403), ("public", 404), ("public", 500)],

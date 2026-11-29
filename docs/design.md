@@ -111,6 +111,10 @@ functions only as text from `candidates.json`; it never checks out or runs them.
 
 ## File formats
 
+Schema 20 adds the PR ledger state `awaiting-recheck` for previously reported function pairs whose current scan
+has no verdict or did not cover the original scope. The sticky retains the earlier evidence and excludes these
+pairs from current duplicate and cleanup counts. Earlier ledgers remain readable.
+
 Schema 19 permits plugin-defined nonempty `Declaration.kind` strings, so a language's model plugin can round-trip
 its records without changing a core enum. Function-index schema 4 carries the same open declaration vocabulary.
 Earlier schemas remain readable; older consumers may reject new kinds. Built-in declaration labels, structural

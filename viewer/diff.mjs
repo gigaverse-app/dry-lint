@@ -60,7 +60,7 @@ const COMPARE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/compare\/([a-fA-F0-9]
 export function layout(data) {
   // An After column only when a cleanup was recorded; a diff link only when its range has changes to show.
   const range = typeof data.diff === 'string' ? COMPARE.exec(data.diff) : null;
-  return {after: data.result != null || data.state === 'kept-out', diff: range && range[1] !== range[2] ? data.diff : null};
+  return {after: data.result != null || data.state === 'kept-out' || data.state === 'not-reported', diff: range && range[1] !== range[2] ? data.diff : null};
 }
 
 export function qualified(source) {

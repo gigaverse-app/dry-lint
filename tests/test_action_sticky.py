@@ -396,7 +396,7 @@ def test_a_failed_peer_scope_does_not_claim_its_earlier_duplicate_was_kept_out(t
         [*common, "--findings", "0", "--run", "2", "--report", f"local={local_json}"],
         transport=httpx.MockTransport(fake),
     )
-    assert (ledger_of(fake).count("open"), ledger_of(fake).count("not-reported")) == (1, 0)
+    assert (ledger_of(fake).count("awaiting-recheck"), ledger_of(fake).count("not-reported")) == (1, 0)
     assert "kept out of the codebase**" not in fake.stickies()[0]
 
 
@@ -534,3 +534,52 @@ def test_the_sticky_reads_every_page_of_a_long_pull_request_s_commits() -> None:
     trailer = "Dry-Lint-Kept-Out: ab7719f1ec3f9b70 format_price ≈ money"
     fake = FakeGitHub(commits=[*(["chore: x"] * sticky.PAGE), f"fix: last\n\n{trailer}"])
     assert client(fake).commit_messages(REPO, PR)[-1].endswith(trailer)
+
+
+def test_a_partial_scope_clean_report_does_not_claim_resolved_while_pairs_await_recheck() -> None:
+    fake = FakeGitHub()
+    assert (
+        upsert(
+            client(fake),
+            REPO,
+            PR,
+            REPORT,
+            findings=1,
+            reports=[push("a" * 40), push("a" * 40, finding("duplicate"))],
+            scopes=["local", "cross-repository"],
+            run="1",
+        )
+        == "created"
+    )
+    assert (
+        upsert(
+            client(fake),
+            REPO,
+            PR,
+            CLEAN_REPORT,
+            findings=0,
+            reports=[push("b" * 40)],
+            scopes=["local"],
+            run="2",
+        )
+        == "updated"
+    )
+    [body] = fake.stickies()
+    assert "**Resolved:**" not in body
+    assert "⏳ **1 previously reported pair awaiting recheck.**" in body
+    assert (
+        upsert(
+            client(fake),
+            REPO,
+            PR,
+            CLEAN_REPORT,
+            findings=0,
+            reports=[push("c" * 40), push("c" * 40)],
+            scopes=["local", "cross-repository"],
+            run="3",
+        )
+        == "resolved"
+    )
+    [body] = fake.stickies()
+    assert "**Resolved:**" in body
+    assert "awaiting recheck" not in body

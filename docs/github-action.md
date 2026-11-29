@@ -88,9 +88,10 @@ metadata show full qualified names instead of source links.
 
 The cleanup basket includes a collapsed comparison table with immutable **A** and **B** source links, a GitHub
 diff from the last reported commit to the current head, and the recorded judgment. Pairs are grouped by outcome,
-each group headed by what it means: **Still duplicated**, **Cleaned up**, **Near misses** (judged one concept but
-under the reporting bar, named in the heading), **Not judged yet**, **Different concepts** (judged separate,
-whatever the score) and **Dismissed**. Only the first counts as still tangled. Each row gives the **duplicate
+each group headed by what it means: **Still duplicated**, **Awaiting recheck** (previously reported, not rechecked
+on the latest run), **No longer reported**, **Near misses** (judged one concept but under the reporting bar, named
+in the heading), **Not judged yet**, **Different concepts** (judged separate, whatever the score) and **Dismissed**.
+Only the first counts as still tangled. Each row gives the **duplicate
 score** (the judge's 0 to 1 estimate that the two are one concept, marked when the copies already drifted), the
 model that **decided** it (with the first judge it rechecked, for an escalation), and its reason with both
 functions named. Up to five judged pairs are shown, the groups in that order; pairs a rule settled without a
@@ -121,8 +122,8 @@ are not followed. Missing helper evidence leaves the remaining function and full
 Review the caller diff and any extracted helpers. A moved/renamed result, two surviving originals, unsupported
 language or failed read leaves the result unidentified; the viewer shows A and B with an explicit explanation.
 No model is asked to infer a destination. Dismissals never get a presumed consolidation result. A pair with no
-recorded cleanup (below threshold, open, dismissed, deferred or unjudged) is shown as A and B only, with no After
-column. Each card is headed by the qualified name (`Owner.method`), since overrides share a method name. The
+recorded cleanup (below threshold, open, awaiting recheck, dismissed, deferred or unjudged) is shown as A and B
+only, with no After column. Each card is headed by the qualified name (`Owner.method`), since overrides share a method name. The
 viewer's "full GitHub diff" runs from the finding's commit to the head, or, for a pair found at the head, over the
 pull request's own base...head; when neither range has changes, there is no link.
 New links use viewer schema 2 with bounded helper coordinates; schema 1 links remain readable and explicitly say
@@ -284,8 +285,9 @@ pull requests.
 
 The basket separates **Baseline reduced**, **Still reported**, **Dismissed**, and **No longer reported**.
 Absence from the next scan cannot establish removal: reverting an extraction, renaming code or changing retrieval
-can all produce it. It never earns cleanup credit or a positive gold label. Deferred/unjudged pairs and scopes
-that did not complete remain open.
+can all produce it. It never earns cleanup credit or a positive gold label. Previously reported function pairs that
+are deferred, unjudged, or in scopes that did not complete move to **Awaiting recheck** (preserving their last
+verdict until rechecked; model pairs stay open).
 
 Baseline reductions require the existing evidence contract: a side present at the merge base is removed, or the
 revisited pair is explicitly judged separate. A moved side whose partner still duplicates a survivor earns no
@@ -361,11 +363,12 @@ python -I -m dry_lint.sticky \
 ```
 
 Repeated `--body` arguments combine the scopes under headings derived from their filenames. Name each
-`--report` by its scope: the ledger then leaves a scope's earlier duplicates open on a run where that scope did
-not report, instead of counting them as kept out. Sum findings from both step outputs. If either scope fails,
-include an explicit incomplete-scope warning; do not call it clean. Keep repository/backlog audits in job summaries
-and artifacts, with no separate comment publisher. On an incomplete run, pass the named reports of the scopes that
-completed: the missing scope's findings stay open instead of counting as cleaned up. Markdown alone does not start
+`--report` by its scope: the ledger then moves a scope's earlier duplicates to **Awaiting recheck** on a run where
+that scope did not report, instead of counting them as no longer reported. Sum findings from both step outputs. If
+either scope fails, include an explicit incomplete-scope warning; do not call it clean. Keep repository/backlog
+audits in job summaries and artifacts, with no separate comment publisher. On an incomplete run, pass the named
+reports of the scopes that completed: the missing scope's findings move to **Awaiting recheck** instead of counting
+as no longer reported. Markdown alone does not start
 a ledger, because it cannot identify pairs reliably.
 A single publisher per PR, workflow concurrency, and `--expect-head` prevent concurrent or stale reports.
 GitHub has no atomic comment upsert, so several independent jobs must not each publish. Legacy keyed comments
