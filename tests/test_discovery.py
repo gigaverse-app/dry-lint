@@ -428,7 +428,11 @@ def test_a_failed_judge_is_still_incomplete_while_budget_gaps_are_not(setup, tmp
     report, _ = check((settings, failing, store, []), tmp_path, [coverage_pair(1)])
 
     assert report.findings[0].deferred and not report.findings[0].budget_deferred
-    with pytest.raises(ValueError, match="Judging is incomplete"):
+    # The refusal names the judge, the failed calls and the provider's reason: enough to restore the judge.
+    named = (
+        r"Judging is incomplete: .+ failed on 1 pair\(s\) \(Anthropic request failed: InternalServerError, HTTP 500\)"
+    )
+    with pytest.raises(ValueError, match=named):
         require_complete(report, check=True)
 
 

@@ -80,6 +80,10 @@ class Spend(BaseModel):
     failed: int = Field(default=0, description="Pairs left on the first judge's answer because this judge failed.")
     error: str = Field(default="", description="Why this judge failed, when it did.")
 
+    def failure(self) -> str:
+        """Which judge failed, on how many pairs, and why: what a strict check says instead of a bare refusal."""
+        return f"{self.judge} failed on {self.failed} pair(s) ({self.error or 'no reason recorded'})"
+
 
 def combined(spends: list[Spend]) -> list[Spend]:
     """Several runs' spending, one entry per judge: calls, skips and failures add up; an unknown cost stays unknown."""

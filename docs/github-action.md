@@ -256,8 +256,12 @@ The judge job runs from the default branch, with secrets. It treats the fork's c
 The outputs are `mode`, `findings` (duplicates and required reviews), `blocking` (required reviews or findings at `fail_at`, before advisory mode or an override),
 `overridden` and `exit-code`: 0 for nothing blocking, 1 for blocking findings, 2 when dry-lint could not run. Exit
 code 2 always fails the step, including subprocess crashes and report-rendering failures. Errors produce an
-error annotation and a job-summary message even with `comment: false` or `warn-only: true`. Each invocation
-discards its previous report before scanning, so a failed scan cannot reuse an earlier successful report.
+error annotation and a job-summary message even with `comment: false` or `warn-only: true`. Both carry
+dry-lint's own reason, and a pull request check also leads its comment with it, without counting a report. A
+failed judge call is named with its failed pairs and the provider's status and message, for example
+`langchain:… failed on 3 pair(s) (LangChain request failed: AnthropicAuthenticationError, HTTP 401, invalid
+x-api-key)`. Each invocation discards its previous report before scanning, so a failed scan cannot reuse an
+earlier successful report.
 
 Thresholds and exclusions live in a `.dry-lint/config.toml` at the repository root, or under `[tool.dry-lint]` in
 `pyproject.toml` (`.dry-lint/config.toml` wins when both exist), so that the action, the pre-commit hook and the command
