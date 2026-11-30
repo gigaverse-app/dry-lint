@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.25.1](https://github.com/gigaverse-app/dry-lint/compare/v1.25.0...v1.25.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **action:** say why a check could not finish, naming the failed judge and the provider error ([2acd6c1](https://github.com/gigaverse-app/dry-lint/commit/2acd6c1658d5875269dfcc62b0dc92979de39c95))
+* **action:** say why a check could not finish, naming the failed judge and the provider error ([c985ed3](https://github.com/gigaverse-app/dry-lint/commit/c985ed31bba4a1a99a29c453fd85af0601ccbff0))
+* **sticky:** distinguish previous findings awaiting recheck ([#250](https://github.com/gigaverse-app/dry-lint/issues/250)) ([0fe9e2d](https://github.com/gigaverse-app/dry-lint/commit/0fe9e2d508024610b706318b90acec4eede0d280))
+
 ## [1.25.0](https://github.com/gigaverse-app/dry-lint/compare/v1.24.0...v1.25.0) (2026-11-27)
 
 
