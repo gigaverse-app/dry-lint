@@ -149,7 +149,11 @@ def ensure_history(root: Path, base: str) -> None:
 
 
 def dry_lint(*args: str, echo: bool = True) -> tuple[int, list[str]]:
-    """Run the dry-lint CLI, echo its output (annotations take effect that way) and return the exit code and lines."""
+    """
+    Run the dry-lint CLI, echo its output (annotations take effect that way) and return the exit code and lines.
+    A command that could not run returns 2 and its reason: the last line it wrote to stderr, which is also the
+    error annotation, so the cause shows without opening the log.
+    """
     # The child writes UTF-8 whatever the console encoding, so the parent can decode it on Windows too.
     environment = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     result = subprocess.run(
@@ -161,8 +165,10 @@ def dry_lint(*args: str, echo: bool = True) -> tuple[int, list[str]]:
     if result.returncode not in (0, 1) or (args[0] == "detect" and result.returncode != 0):
         if not echo:
             sys.stdout.write(result.stdout)
-        action_error(f"dry-lint {args[0]} failed with exit code {result.returncode}; see the command output above.")
-        return 2, result.stdout.splitlines()
+        said = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+        reason = said[-1].removeprefix("dry-lint: ") if said else "see the command output above."
+        action_error(f"dry-lint {args[0]} failed with exit code {result.returncode}: {reason}")
+        return 2, [reason]
     return result.returncode, result.stdout.splitlines()
 
 
@@ -213,6 +219,18 @@ def status_note(blocking: int, overridden: bool, baselined: bool = False) -> str
     )
 
 
+FAILED = (
+    f"{sticky.MARKER}\n### dry-lint · Check did not complete\n\n"
+    "This commit has no report: the run stopped before every pair was assessed. "
+    "Findings above come from earlier runs and were not rechecked on this commit.\n"
+)
+
+
+def failure_note(reason: str) -> str:
+    """Lead the comment with why the check could not run, so the cause shows on the pull request itself."""
+    return f"> [!WARNING]\n> **Check did not complete:** {' '.join(reason.split())}"
+
+
 def write_outputs(**outputs: object) -> None:
     path = env("GITHUB_OUTPUT")
     if path:
@@ -254,7 +272,9 @@ def comment(
     expect_head: str,
     transport: httpx.BaseTransport | None = None,
     note: str = "",
+    failed: bool = False,
 ) -> str:
+    """Post the sticky comment. A `failed` run posts its reason: it has no report to count and is never clean."""
     if not flag("INPUT_COMMENT") or not number or not body.exists():
         return "off"
     args = [
@@ -275,11 +295,11 @@ def comment(
     ]
     if expect_head:
         args += ["--expect-head", expect_head]
-    if (report := body.parent / "report.json").exists():
+    if not failed and (report := body.parent / "report.json").exists():
         args += ["--report", str(report)]
     if ledger_path().exists():
         args += ["--repository-ledger", str(ledger_path())]
-    if env("INPUT_COMMENT_ON_CLEAN", "true").lower() in ("false", "0", "no"):
+    if not failed and env("INPUT_COMMENT_ON_CLEAN", "true").lower() in ("false", "0", "no"):
         args.append("--skip-clean")
     sticky.main(args, transport=transport)
     return "posted"
@@ -667,6 +687,11 @@ def run(transport: httpx.BaseTransport | None = None) -> int:
         write_summary(body)
         if mode == "judge":
             check_run(root, repository, report, transport, blocked=True)
+        # The pull request says why, in place of a report this run never produced. Its own file: a comment.md
+        # left by a check whose rendering failed afterwards is not this failure's body.
+        failure = work / "failure.md"
+        failure.write_text(FAILED, encoding="utf-8")
+        comment(repository, number, failure, 0, head, transport, failure_note(lines[-1] if lines else ""), failed=True)
         write_outputs(mode=mode, exit_code=2, findings=findings, blocking=blocking, overridden="false")
         return 2
     if judge == "none":

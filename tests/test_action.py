@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,8 +76,11 @@ def test_auto_leaves_the_preset_to_dry_lint_while_any_judge_key_is_present(reque
 
 def test_strict_action_fails_without_credentials(repo: Repo, github_env, tmp_path: Path) -> None:
     github_env("pull_request", pr_event(repo), working_directory=str(repo.root), require_complete="true")
-    assert action.main(["run"]) == 2
+    github = FakeGitHub(head=repo.git("rev-parse", "HEAD").strip())
+    assert action.main(["run"], transport=httpx.MockTransport(github)) == 2
     assert outputs(tmp_path)["exit-code"] == "2"
+    [body] = github.stickies()
+    assert "**Check did not complete:**" in body and "judge" in body
 
 
 def test_strict_fork_without_artifact_cannot_pass(github_env) -> None:
@@ -336,14 +340,27 @@ def test_comment_off_means_no_comment(github_env, tmp_path) -> None:
     post.assert_not_called()
 
 
-def test_a_dry_lint_error_fails_the_step_and_posts_nothing(github_env, tmp_path) -> None:
-    github_env("pull_request", pull_request(), key="secret")
-    with (
-        patch.object(action, "dry_lint", side_effect=cli_writes_comment(tmp_path, [], code=2)),
-        patch.object(sticky, "main") as post,
-    ):
+def test_a_dry_lint_error_fails_the_step_and_posts_its_reason_without_a_report(github_env, tmp_path) -> None:
+    """Falsifies: a run that could not finish leaves the pull request silent, or counts a report it never finished."""
+    github_env("pull_request", pull_request(), key="secret", comment_on_clean="false")
+    reason = "Judging is incomplete: langchain:v1 failed on 3 pair(s) (HTTP 401, invalid x-api-key). Restore the judge"
+    work = tmp_path / "runner" / "dry-lint"
+
+    def could_not_finish(*args: str, echo: bool = True):
+        # A strict failure keeps its evidence on disk; a check whose rendering failed later leaves a comment too.
+        (work / "report.json").write_text(json.dumps({"run": {}, "judge": "langchain:v1"}), encoding="utf-8")
+        (work / "comment.md").write_text("<!-- dry-lint -->\n### dry-lint · unfinished analysis\n", encoding="utf-8")
+        return 2, [reason]
+
+    with patch.object(action, "dry_lint", side_effect=could_not_finish), patch.object(sticky, "main") as post:
         assert action.main(["run"]) == 2
-    post.assert_not_called()
+    posted = post.call_args.args[0]
+    assert posted[posted.index("--note") + 1] == f"> [!WARNING]\n> **Check did not complete:** {reason}"
+    body = Path(posted[posted.index("--body") + 1]).read_text(encoding="utf-8")
+    assert "Check did not complete" in body and "unfinished analysis" not in body
+    # No report is counted in the pull request's ledger, and a failure is never a clean run to skip.
+    assert "--report" not in posted and "--skip-clean" not in posted
+    assert posted[posted.index("--expect-head") + 1] == HEAD
     assert outputs(tmp_path)["exit-code"] == "2"
 
 
@@ -414,6 +431,31 @@ def test_dry_lint_runs_the_installed_cli_and_echoes_its_output(capsys) -> None:
 
 
 # End to end: the real CLI on a throwaway repository, a real judge command, and an in-memory GitHub.
+
+
+def test_a_judge_that_cannot_answer_says_why_in_the_annotation_and_on_the_pull_request(
+    repo: Repo, github_env, tmp_path, capsys
+) -> None:
+    """Falsifies: a failed judge fails the check with "see the command output above" and an unchanged comment."""
+    revoked = tmp_path / "revoked.py"
+    revoked.write_text("import sys\nsys.exit('invalid x-api-key')\n", encoding="utf-8")
+    github = FakeGitHub(head=repo.git("rev-parse", "HEAD").strip())
+    github_env(
+        "pull_request",
+        pr_event(repo),
+        judge="command",
+        judge_command=f'"{sys.executable}" "{revoked}"',
+        working_directory=str(repo.root),
+    )
+    assert action.main(["run"], transport=httpx.MockTransport(github)) == 2
+    assert (
+        "::error title=dry-lint::dry-lint check failed with exit code 2: invalid x-api-key" in capsys.readouterr().out
+    )
+    [body] = github.stickies()
+    assert "> **Check did not complete:** invalid x-api-key" in body
+    assert PullLedger.read(body) is None  # the run that judged nothing is not counted as a run
+    assert "invalid x-api-key" in (tmp_path / "summary").read_text(encoding="utf-8")
+    assert outputs(tmp_path)["exit-code"] == "2"
 
 
 def pr_event(repo: Repo, fork: bool = False) -> dict:
@@ -1308,15 +1350,21 @@ def test_subprocess_failures_cannot_pass_or_reuse_an_earlier_summary(
             return subprocess.CompletedProcess(args, exit_code, stdout="", stderr="worker terminated\n")
         return real_run(args, **kwargs)
 
+    github = FakeGitHub(head=repo.git("rev-parse", "HEAD").strip())
     with patch.object(subprocess, "run", side_effect=crashed_cli):
-        assert action.main(["run"]) == 2
+        assert action.main(["run"], transport=httpx.MockTransport(github)) == 2
     captured = capsys.readouterr()
+    assert f"failed with exit code {exit_code}: worker terminated" in captured.out
     assert "::error title=dry-lint::" in captured.out
     assert "worker terminated" in captured.err
     assert "Candidates saved" not in captured.out
     summary = (tmp_path / "summary").read_text()
-    assert "failed" in summary and "stale successful analysis" not in summary
+    assert "worker terminated" in summary and "stale successful analysis" not in summary
     assert outputs(tmp_path)["exit-code"] == "2"
+    # Only the pull request check comments, and with the failure: never with the earlier analysis.
+    comments = github.stickies()
+    assert len(comments) == (mode == "single")
+    assert all("worker terminated" in body and "stale successful analysis" not in body for body in comments)
 
 
 @pytest.mark.parametrize("form", ["github", "markdown"])

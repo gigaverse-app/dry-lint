@@ -394,13 +394,17 @@ def require_complete(report: Report, *, check: bool = False, allow_review_tasks:
         exclusion.get("kind") != "rule" for exclusion in report.family_exclusions
     ):
         raise ValueError("Operation-family judging is incomplete; unconfirmed owners are not cleared")
+    spend = report.judging.spend if report.judging else []
+    # A failed judge call is named with the provider's reason: the adopter restores a judge from that alone.
+    if failures := [s.failure() for s in spend if s.failed]:
+        raise ValueError(f"Judging is incomplete: {'; '.join(failures)}. Restore the judge and rerun")
     unresolved = (
         f
         for f in report.findings
         if not (check and f.budget_deferred) and not (allow_review_tasks and f.review_required)
     )
-    if any(f.verdict is None or f.deferred or f.review_required for f in unresolved) or (
-        report.judging and any(s.failed or (s.skipped and not check) for s in report.judging.spend)
+    if any(f.verdict is None or f.deferred or f.review_required for f in unresolved) or any(
+        s.skipped and not check for s in spend
     ):
         raise ValueError("Judging is incomplete; resolve agent review tasks or restore the judge and rerun")
 

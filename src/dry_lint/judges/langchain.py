@@ -44,6 +44,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from dry_lint.judges.command import OPERATIONS_RULES, OPERATIONS_SOURCES, OPERATIONS_VERSION, prompt
+from dry_lint.judges.http import provider_failure
 from dry_lint.models import Candidate, Difference, Verdict
 from dry_lint.settings import Settings
 
@@ -326,14 +327,14 @@ class LangChainJudge:
         except OutputParserException:  # thinking was on and the model answered in prose
             parsed = None
         except Exception as error:  # LangChain wraps provider errors in its own types
-            raise ValueError(f"LangChain request failed: {type(error).__name__}") from error
+            raise ValueError(provider_failure("LangChain", error)) from error
         if parsed is None and self.thinking:
             with self._lock:
                 self.fallbacks += 1
             try:
                 parsed = self.forced.invoke(messages, config=self._config)["parsed"]
             except Exception as error:
-                raise ValueError(f"LangChain request failed: {type(error).__name__}") from error
+                raise ValueError(provider_failure("LangChain", error)) from error
         return parsed
 
     def _ask(self, candidate: Candidate, settings: Settings) -> Verdict:

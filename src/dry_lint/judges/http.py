@@ -10,6 +10,20 @@ from dry_lint.models import Candidate, Verdict
 from dry_lint.settings import Settings
 
 
+def provider_failure(provider: str, error: Exception) -> str:
+    """
+    Why a provider refused a request: the error's type, its HTTP status and the provider's own message, from the
+    error body the SDK parsed. An adopter restores a judge from this (a revoked key, no credit, a retired model).
+    The request, which holds source, is never part of it.
+    """
+    body = getattr(error, "body", None)
+    inner = body.get("error") if isinstance(body, dict) else None
+    message = inner.get("message") if isinstance(inner, dict) else None
+    status = getattr(error, "status_code", None)
+    parts = [type(error).__name__, f"HTTP {status}" if status else "", " ".join(str(message or "").split())[:120]]
+    return f"{provider} request failed: " + ", ".join(part for part in parts if part)
+
+
 class HttpJudge:
     """A judge is `name`, its API key's environment variable, and how to ask and read one answer."""
 

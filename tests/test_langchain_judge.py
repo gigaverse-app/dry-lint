@@ -257,7 +257,8 @@ def test_an_answer_cut_off_at_the_output_limit_is_an_error_not_a_verdict(api: Ap
 
 def test_a_provider_failure_is_a_judge_error_the_scheduler_can_record(api: Api) -> None:
     api.status = 500
-    with pytest.raises(ValueError, match="LangChain request failed"):
+    # The provider's status and message are the reason: a revoked key and an empty balance must read differently.
+    with pytest.raises(ValueError, match=r"LangChain request failed: \w+, HTTP 500, boom$"):
         api.judge().judge([CANDIDATE], STRUCTURED)
     assert len(api.requests) == 1  # no retry by default: a retry would spend outside the reservation
 

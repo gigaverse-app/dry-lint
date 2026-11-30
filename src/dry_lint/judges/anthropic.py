@@ -16,6 +16,7 @@ from threading import Lock
 from typing import Any
 
 from dry_lint.judges.command import PROMPT_POLICIES, parse_verdict, prompt
+from dry_lint.judges.http import provider_failure
 from dry_lint.models import Candidate, Verdict
 from dry_lint.settings import Settings
 
@@ -82,7 +83,7 @@ class AnthropicJudge:
                 **options,
             )
         except anthropic.APIError as error:
-            raise ValueError(f"Anthropic request failed: {type(error).__name__}") from error
+            raise ValueError(provider_failure("Anthropic", error)) from error
         with self._usage_lock:
             self.tokens["input"] += response.usage.input_tokens
             self.tokens["output"] += response.usage.output_tokens
