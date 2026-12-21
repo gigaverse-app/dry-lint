@@ -227,7 +227,7 @@ runs:
       run: python -m dry_lint.action plan
     - name: Resume scheduled sweep
       if: steps.plan.outputs.checkpoint-run != ''
-      uses: actions/download-artifact@v8
+      uses: actions/download-artifact@v8.0.2
       with:
         name: dry-lint-sweep-${{ github.job }}
         path: ${{ runner.temp }}/dry-lint/previous
@@ -293,7 +293,7 @@ runs:
       run: python -m dry_lint.action run
     - name: Keep scheduled sweep progress, including partial runs
       if: always() && steps.run.outputs.checkpoint == 'true'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: dry-lint-sweep-${{ github.job }}
         path: ${{ runner.temp }}/dry-lint/sweep.jsonl
