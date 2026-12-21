@@ -31,7 +31,7 @@ jobs:
     steps:
       # Keeps a release pull request open with the next version and changelog, from the Conventional Commit titles
       # merged since the last release. Merging it tags vX.Y.Z and publishes the GitHub release.
-      - uses: googleapis/release-please-action@v4
+      - uses: gigaverse-app/ci-esta/actions/release-please@v1
         id: release
         with:
           config-file: release-please-config.json
