@@ -385,3 +385,27 @@ def test_budget_exhaustion_keeps_uncertain_first_answer_for_agent_review(store: 
     assert finding.verdict.score == 0.7 and finding.cached
     assert finding.deferred
     assert not first.asked and not second.asked
+
+
+def test_sweep_keeps_completed_batches_on_provider_error_and_resumes_in_priority_order(store):
+    candidates = [pair(f"p{i}") for i in range(130)]
+    candidates[-1].similarity = 0.95
+    scores = {candidate.new.name: 0.1 for candidate in candidates}
+
+    class Unavailable(ScoringJudge):
+        def judge(self, candidates, settings):
+            if self.asked:
+                raise ValueError("offline")
+            return super().judge(candidates, settings)
+
+    judge = Unavailable("first", scores)
+    run = Judging(Settings(), judge, None, store)
+    run.sweep_debt = {candidates[5].key}
+    with pytest.raises(ValueError, match="offline"):
+        run.findings(candidates)
+    assert judge.asked[:2] == ["p5", "p129"] and 0 < len(judge.asked) < len(candidates)
+    retry = ScoringJudge("first", scores)
+    findings = Judging(Settings(), retry, None, store).findings(candidates)
+    assert sum(f.cached for f in findings) == len(judge.asked)
+    assert set(judge.asked).isdisjoint(retry.asked)
+    assert len(judge.asked) + len(retry.asked) == len(candidates)

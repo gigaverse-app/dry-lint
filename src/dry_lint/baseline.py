@@ -398,6 +398,12 @@ def require_complete(report: Report, *, check: bool = False, allow_review_tasks:
     # A failed judge call is named with the provider's reason: the adopter restores a judge from that alone.
     if failures := [s.failure() for s in spend if s.failed]:
         raise ValueError(f"Judging is incomplete: {'; '.join(failures)}. Restore the judge and rerun")
+    if not check and (deferred := sum(f.budget_deferred for f in report.findings)):
+        reused = report.stats["cached"]
+        raise ValueError(
+            f"Judging is incomplete: {deferred} of {len(report.findings)} pair(s) deferred by the judge budget, "
+            f"{reused} reused. Keep the verdict store and resume with the same --store. No baseline updated"
+        )
     unresolved = (
         f
         for f in report.findings

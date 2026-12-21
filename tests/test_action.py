@@ -106,6 +106,7 @@ def test_a_sweep_action_audits_without_mutating_the_baseline(
     )
     assert action.main(["run"]) == 0
     assert outputs(tmp_path)["mode"] == "sweep"
+    assert outputs(tmp_path)["sweep-updated"] == "false"
     assert baseline.read_bytes() == before
 
 
@@ -1469,3 +1470,142 @@ def test_share_goldens_only_exports_reviewed_dismissals(github_env, tmp_path, mo
         assert "code" not in golden.model_dump_json()
     else:
         assert not (tmp_path / "goldens.jsonl").exists(), "disappearance is not a positive gold label"
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+def test_only_scheduled_sweeps_checkpoint_even_on_a_budget_stop(
+    repo, tmp_path, twin_judge, github_env, event, monkeypatch
+):
+    repo.write("README.md", "# Read me")
+    repo.write(
+        "src/third.py",
+        (repo.root / "src/widgets/caption.py").read_text().replace("preview_caption_text", "third_caption"),
+    )
+    repo.commit()
+    assert run_cli(repo, tmp_path, "--init", "--judge", "command", "--judge-command", twin_judge, command="sweep") == 0
+    before = (repo.root / ".dry-lint/baseline.json").read_bytes()
+    total = judge_calls(tmp_path)
+    assert total > 1
+    repo.write(".dry-lint.toml", "max_judgements = 1\n")
+    repo.commit()
+    github_env(
+        event,
+        {"repository": {"default_branch": "main"}},
+        mode="sweep",
+        working_directory=str(repo.root),
+        judge="command",
+        judge_command=twin_judge,
+        require_complete="true",
+        sweep_checkpoint="true",
+        sweep_update="true",
+        baseline=".dry-lint/baseline.json",
+    )
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", "acme/shop/.github/workflows/audit.yml@refs/heads/main")
+    monkeypatch.setenv("GITHUB_JOB", "audit")
+    work = tmp_path / "runner/dry-lint"
+    checkpoint = work / "sweep.jsonl"
+    calls = judge_calls(tmp_path)
+    assert action.main(["run"]) == 2
+    assert (repo.root / ".dry-lint/baseline.json").read_bytes() == before
+    assert judge_calls(tmp_path) == calls + 1
+    assert outputs(tmp_path)["sweep-updated"] == "false"
+    assert checkpoint.exists() == (event == "schedule")
+    if event == "schedule":
+        monkeypatch.setenv("DRY_LINT_CHECKPOINT_RUN", "7")
+        (work / "previous").mkdir()
+        for count in range(2, total + 1):
+            records = checkpoint.read_bytes()
+            invalid = json.loads(records.splitlines()[0])
+            invalid["key"] = "../../escape"
+            (work / "previous/sweep.jsonl").write_bytes(records + b"bad\n" + json.dumps(invalid).encode())
+            for record in (work / "scheduled-verdicts").glob("*.json"):
+                record.unlink()
+            assert action.main(["run"]) == (0 if count == total else 2)
+            assert outputs(tmp_path)["sweep-updated"] == str(count == total).lower()
+            assert not (work.parent / "escape.json").exists()
+            assert len(checkpoint.read_text().splitlines()) == count
+            assert judge_calls(tmp_path) == calls + count
+        assert "Duplicate code" in (repo.root / "README.md").read_text()
+        (work / "previous/sweep.jsonl").write_bytes(checkpoint.read_bytes())
+        changed = repo.root / "src/widgets/caption.py"
+        changed.write_text(changed.read_text().replace("max_len - 1", "max_len - 2"))
+        repo.commit()
+        assert action.main(["run"]) != 0
+        assert judge_calls(tmp_path) == calls + total + 1
+        assert not (work / "verdicts").exists()
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "pull_request"])
+def test_checkpoint_requires_a_completed_schedule_in_this_workflow(github_env, monkeypatch, event, tmp_path):
+    github_env(event, {}, mode="sweep", sweep_checkpoint="true")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/default")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", "acme/shop/.github/workflows/audit.yml@refs/heads/default")
+    monkeypatch.setenv("GITHUB_JOB", "audit")
+    prior = dict(
+        id=7,
+        path=".github/workflows/audit.yml",
+        event="schedule",
+        status="completed",
+        head_branch="default",
+        head_repository={"full_name": "acme/shop"},
+        conclusion="failure",
+    )
+    calls = []
+
+    def api(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/workflows/audit.yml/runs"):
+            return httpx.Response(
+                200,
+                json={
+                    "workflow_runs": [
+                        dict(prior, id=1, event="pull_request"),
+                        dict(prior, id=2, path="other.yml"),
+                        dict(prior, id=3, head_branch="other"),
+                        dict(prior, id=4, head_repository={"full_name": "fork/shop"}),
+                        dict(prior, id=5, status="in_progress"),
+                        dict(prior, id=6),
+                        prior,
+                    ]
+                },
+            )
+        assert request.url.path.endswith(("/runs/6/artifacts", "/runs/7/artifacts"))
+        return httpx.Response(
+            200, json={"artifacts": [{"name": "dry-lint-sweep-audit", "expired": "/6/" in request.url.path}]}
+        )
+
+    assert action.main(["plan"], transport=httpx.MockTransport(api)) == 0
+    if event == "schedule":
+        assert outputs(tmp_path)["checkpoint-run"] == "7"
+        assert len(calls) == 3
+    else:
+        assert not calls and "checkpoint-run" not in outputs(tmp_path)
+
+
+def test_checkpoint_api_error_stops_before_paid_work(github_env, monkeypatch, tmp_path):
+    github_env("schedule", {}, mode="sweep", sweep_checkpoint="true")
+    with monkeypatch.context() as patcher:
+        patcher.setenv("GITHUB_WORKFLOW_REF", "")
+        assert action.main(["plan"]) == 2
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/default")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", "acme/shop/.github/workflows/audit.yml@refs/heads/default")
+    assert action.main(["plan"], transport=httpx.MockTransport(lambda request: httpx.Response(403))) == 2
+    assert "mode" not in outputs(tmp_path)
+    assert (
+        action.main(
+            ["plan"], transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"workflow_runs": []}))
+        )
+        == 0
+    )
+    assert outputs(tmp_path)["checkpoint-run"] == ""
+
+
+def test_missing_selected_checkpoint_stops_before_judging(github_env, monkeypatch, tmp_path, capsys):
+    github_env("schedule", {}, mode="sweep", sweep_checkpoint="true")
+    monkeypatch.setenv("DRY_LINT_CHECKPOINT_RUN", "7")
+    with patch.object(action, "dry_lint", return_value=(0, [])) as cli:
+        assert action.main(["run"]) == 2
+        cli.assert_not_called()
+    assert "sweep.jsonl" in capsys.readouterr().out
+    assert not (tmp_path / "runner/dry-lint/sweep.jsonl").exists()

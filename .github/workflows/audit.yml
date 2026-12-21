@@ -46,8 +46,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: gigaverse-app/dry-lint@v1
+        id: sweep
         with:
           mode: sweep
+          sweep-update: 'true'
+          sweep-readme: ''  # Render once, after model retirement.
           base: HEAD
           python-version: ${{ inputs.python-version }}
           typesafe-api-key: ${{ secrets.TYPESAFE_AI_API_KEY }}
@@ -91,21 +94,16 @@ jobs:
             echo "::error::Add a DRY_LINT_RATCHET_TOKEN secret (fine-grained or GitHub App token, contents and pull-requests write) so the ratchet pull request runs CI. The audit above already ran."
             exit 1
           fi
-      # The Action's sweep mode only audits. The CLI records the ratchet, reusing the verdicts the audit just stored,
-      # and the exact CLI environment installed by the Action. No second install or judge-version drift.
-      - name: Record cleaned pairs
+      # Both inventories are now final. Rendering them requires no additional detection or paid calls.
+      - name: Render progress from the completed audit
         env:
-          TYPESAFE_AI_API_KEY: ${{ secrets.TYPESAFE_AI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          BUDGET_USD: ${{ inputs.budget-usd }}
-          # A scheduled run's event names no repository, but it runs on the default branch, so its ref is that branch.
+          UPDATED: ${{ steps.sweep.outputs.sweep-updated }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
-        # The progress block lives only in a Markdown README.md; without one, the sweep records just the files.
         run: |
-          readme=()
-          if [[ -f README.md ]]; then readme=(--readme README.md); fi
-          dry-lint sweep --update --store "$RUNNER_TEMP/dry-lint/verdicts" --budget-usd "$BUDGET_USD" \
-            "${readme[@]}" --repository "$GITHUB_REPOSITORY" --branch "$DEFAULT_BRANCH"
+          test "$UPDATED" = true
+          if [[ -f README.md ]]; then
+            dry-lint progress --readme README.md --repository "$GITHUB_REPOSITORY" --branch "$DEFAULT_BRANCH"
+          fi
       # `git add` stages nothing at all when one listed path is missing, so the ratchet pull request would never
       # open. List only the files that exist: models.json and README.md are optional.
       - name: List the files the ratchet commits

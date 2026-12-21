@@ -39,12 +39,18 @@ def open_store(settings: Settings, root: Path, path: Path | None = None) -> Verd
     return VerdictStore(load("stores", settings.store))
 
 
+def priority_order(candidate: Candidate) -> tuple[float, float]:
+    return -candidate.priority, -candidate.similarity
+
+
 def decide(
     candidates: list[Candidate],
     judge: Judge,
     escalation: Judge | None,
     settings: Settings,
     ledger: Ledger | None = None,
+    *,
+    ordered: bool = False,
 ) -> list[Verdict | None]:
     """
     The first judge's answers, with those in the escalation band replaced by the second judge's answers, kept under
@@ -58,7 +64,9 @@ def decide(
     afford keeps the first judge's answer. So does every pair the second judge was asked about when it fails (an
     expired login, an outage), as long as there is a ledger to record that on.
     """
-    order = sorted(range(len(candidates)), key=lambda i: (-candidates[i].priority, -candidates[i].similarity))
+    order = list(range(len(candidates)))
+    if not ordered:
+        order.sort(key=lambda i: priority_order(candidates[i]))
     # Preserve the cascade's first-pass prefix: refilling it could consume the allowance its second judge needs.
     cascade = escalation is not None and settings.escalate is not None
     selected = (
@@ -106,6 +114,7 @@ class Judging:
         self.settings, self.judge, self.escalation, self.store = settings, judge, escalation, store
         self.ledger = Ledger(settings)
         self.pull_request = False
+        self.sweep_debt: set[str] | None = None
         self.campaign: CampaignStore | None = None
         self.residual_judge: Judge | None = None
         self.family_recovery = None
@@ -208,19 +217,28 @@ class Judging:
         }
         cached = {i for i, verdict in enumerate(known) if verdict is not None}
         pending = sorted((i for i, verdict in enumerate(known) if verdict is None), key=lambda i: -proposed[i].priority)
+        sweep_debt = self.sweep_debt if escalation is None else None
+        if sweep_debt is not None:
+            # Revisit accepted debt before new look-alikes within the same adopter-assigned priority.
+            pending.sort(
+                key=lambda i: (-proposed[i].priority, proposed[i].key not in sweep_debt, -proposed[i].similarity)
+            )
         deferred = set(pending[self.settings.max_judgements :]) if self.settings.max_judgements is not None else set()
         pending = [i for i in pending if i not in deferred]
         count_limited = deferred.copy()
         if advisory and pending:
-            pending.sort(key=lambda i: (-proposed[i].priority, -proposed[i].similarity))
+            pending.sort(key=lambda i: priority_order(proposed[i]))
             affordable = self.ledger.affordable(self.judge, [proposed[i] for i in pending])
             deferred |= set(pending[affordable:])
             pending = pending[:affordable]
-        if pending:
-            asked = [proposed[i] for i in pending]
-            for i, verdict in zip(
-                pending, decide(asked, self.judge, escalation, self.settings, self.ledger), strict=True
-            ):
+        # Keep one ledger and global priority order, but persist finished work before asking the next batch.
+        # A cascade needs all first-pass answers together to prioritize its second opinions.
+        size = 64 if sweep_debt is not None else len(pending) or 1
+        for start in range(0, len(pending), size):
+            batch = pending[start : start + size]
+            asked = [proposed[i] for i in batch]
+            answers = decide(asked, self.judge, escalation, self.settings, self.ledger, ordered=sweep_debt is not None)
+            for i, verdict in zip(batch, answers, strict=True):
                 if verdict is None:
                     deferred.add(i)  # the budget ran out before this pair: not cleared, asked again next run
                 elif not (self.ledger.failed and self.unsure(verdict)):  # else asked again once the judge is back

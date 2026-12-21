@@ -535,3 +535,14 @@ def test_the_reused_versions_follow_the_judges_setup_and_this_prompt_only(api: A
     # The reuse is argued for this prompt: a later prompt reuses nothing until it argues for its own.
     with patch.object(langchain, "PROMPT_VERSION", "dry-operations-v3+schema-5"):
         assert api.judge().reused_versions == frozenset()
+
+
+def test_sweep_costs_reuse_one_schema_per_judge_without_changing_the_estimate(api: Api) -> None:
+    judge = api.judge()
+    schema = judge.schema.model_json_schema
+    expected = STRUCTURED_RULES + judge._sources(CANDIDATE) + json.dumps(schema())
+    with patch.object(judge.schema, "model_json_schema", wraps=schema) as build:
+        for _ in range(10):
+            assert judge.input_text(CANDIDATE) == expected
+        assert build.call_count <= 1
+    assert not api.requests
