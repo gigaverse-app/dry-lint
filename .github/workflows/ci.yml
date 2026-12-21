@@ -20,22 +20,41 @@ jobs:
   select-tests:
     name: Select tests
     runs-on: ubuntu-latest
+    permissions:
+      # actions/release-scope verifies live PR state (pulls.get) and default-branch tip (repos.getBranch).
+      contents: read
+      pull-requests: read
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
+      release-only: ${{ steps.release.outputs.release-only }}
+      release-version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - id: release
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
+        uses: gigaverse-app/ci-esta/actions/release-scope@v1
+        with:
+          profile: python-module
+          branch: release-please--branches--main--components--dry-lint
       - id: plan
+        if: ${{ steps.release.outputs.release-only != 'true' }}
         uses: gigaverse-app/ci-esta/actions/plan-work@v1
         with:
           config: .github/test-lanes.json
-      # dry-lint on itself has no pull request to judge in a manual run, and every push to main folds the ledger.
+      # Only explicit false lanes count as unaffected. Leave waived lanes absent so the gate
+      # requires release proof for each skip and still requires the package matrix.
       - id: lanes
         env:
+          RELEASE_ONLY: ${{ steps.release.outputs.release-only }}
           PLANNED: ${{ steps.plan.outputs.lanes }}
           EVENT: ${{ github.event_name }}
         run: |
+          if [ "$RELEASE_ONLY" = "true" ]; then
+            echo 'lanes={"package":true}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "$EVENT" in
             workflow_dispatch) dogfood=false ;;
             push) dogfood=true ;;
@@ -47,8 +66,8 @@ jobs:
     name: Test (Python ${{ matrix.python }})
     needs: select-tests
     if: >-
-      ${{ always() && !cancelled() && (needs.select-tests.result != 'success' ||
-          fromJSON(needs.select-tests.outputs.lanes).tests) }}
+      ${{ !cancelled() && (needs.select-tests.result != 'success' ||
+          fromJSON(needs.select-tests.outputs.lanes || '{}').tests) }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -101,8 +120,8 @@ jobs:
     name: Test the global counter
     needs: select-tests
     if: >-
-      ${{ always() && !cancelled() && (needs.select-tests.result != 'success' ||
-          fromJSON(needs.select-tests.outputs.lanes).counter) }}
+      ${{ !cancelled() && (needs.select-tests.result != 'success' ||
+          fromJSON(needs.select-tests.outputs.lanes || '{}').counter) }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -116,8 +135,8 @@ jobs:
     name: Test the comparison viewer
     needs: select-tests
     if: >-
-      ${{ always() && !cancelled() && (needs.select-tests.result != 'success' ||
-          fromJSON(needs.select-tests.outputs.lanes).viewer) }}
+      ${{ !cancelled() && (needs.select-tests.result != 'success' ||
+          fromJSON(needs.select-tests.outputs.lanes || '{}').viewer) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -131,8 +150,8 @@ jobs:
       # The contract report's pull-request comment.
       pull-requests: write
     if: >-
-      ${{ always() && !cancelled() && (needs.select-tests.result != 'success' ||
-          fromJSON(needs.select-tests.outputs.lanes).contracts) }}
+      ${{ !cancelled() && (needs.select-tests.result != 'success' ||
+          fromJSON(needs.select-tests.outputs.lanes || '{}').contracts) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -189,8 +208,8 @@ jobs:
     # On main too: that run judges merged code and folds merged pull requests into the repository's ledger.
     needs: select-tests
     if: >-
-      ${{ always() && !cancelled() && (needs.select-tests.result != 'success' ||
-          fromJSON(needs.select-tests.outputs.lanes).dogfood) }}
+      ${{ !cancelled() && (needs.select-tests.result != 'success' ||
+          fromJSON(needs.select-tests.outputs.lanes || '{}').dogfood) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -227,8 +246,8 @@ jobs:
     name: Install in consumer repos (${{ matrix.os }})
     needs: select-tests
     if: >-
-      ${{ always() && !cancelled() && (needs.select-tests.result != 'success' ||
-          fromJSON(needs.select-tests.outputs.lanes).package) }}
+      ${{ !cancelled() && (needs.select-tests.result != 'success' ||
+          fromJSON(needs.select-tests.outputs.lanes || '{}').package) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -240,6 +259,36 @@ jobs:
       - name: Install and run with Python and Node consumer settings
         shell: bash
         run: uv run --no-config --no-project --python 3.13 python scripts/test_action_install.py
+      - name: Verify the release lock
+        if: matrix.os == 'ubuntu-latest' && needs.select-tests.outputs.release-only == 'true'
+        uses: gigaverse-app/ci-esta/actions/verify-release-lock@v1
+        with:
+          python-version: "3.13"
+          release-please-config: release-please-config.json
+      - name: Check both release archives in isolated installs
+        if: matrix.os == 'ubuntu-latest' && needs.select-tests.outputs.release-only == 'true'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.select-tests.outputs.release-version }}
+        run: |
+          : "${RELEASE_VERSION:?missing verified release version}"
+          dist=$(mktemp -d)
+          uv build --python 3.13 --out-dir "$dist"
+          uvx twine check --strict "$dist"/*
+          for archive in "$dist"/*.whl "$dist"/*.tar.gz; do
+            test -f "$archive"
+            uv run --python 3.13 --isolated --no-project --with "$archive" python -I - <<'PYTHON'
+          import os
+          from importlib.metadata import version
+          from importlib.util import find_spec
+          import dry_lint
+
+          if not (version("dry-lint") == dry_lint.__version__ == os.environ["RELEASE_VERSION"]):
+              raise SystemExit("Installed distribution and module must match the verified release version")
+          if find_spec("dryer") is not None:
+              raise SystemExit("Default install unexpectedly includes Dryer")
+          PYTHON
+          done
 
   gate:
     name: Validation gate
@@ -247,11 +296,11 @@ jobs:
     needs: [select-tests, test, counter, viewer, contracts, lint-ci, dogfood, consumer-install]
     runs-on: ubuntu-latest
     steps:
-      # The one check to require. A lane job may be skipped only when the planner succeeded and returned false for
-      # its lane; any other missing, failed, cancelled or skipped prerequisite fails the gate. The optional Dryer
-      # job stays outside it.
       - uses: gigaverse-app/ci-esta/actions/validation-gate@v1
         with:
           needs: ${{ toJSON(needs) }}
           lanes: ${{ needs.select-tests.outputs.lanes || '{}' }}
           lane-jobs: '{"test":["tests"],"counter":["counter"],"viewer":["viewer"],"contracts":["contracts"],"dogfood":["dogfood"],"consumer-install":["package"]}'
+          release-job: select-tests
+          release-only: ${{ needs.select-tests.outputs.release-only }}
+          release-waive: '["test","counter","viewer","contracts","dogfood"]'

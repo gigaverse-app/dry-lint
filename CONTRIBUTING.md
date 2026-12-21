@@ -41,9 +41,12 @@ Windows. The ordinary pytest suite stays offline.
   silently add dependencies to unrelated tests. `ci-esta lanes
   --base origin/main` shows what a change would run and why. [.github/test-lanes.json](.github/test-lanes.json)
   holds the one rule the graphs cannot see: `dogfood` judges every changed source file. Lockfiles and
-  `pyproject.toml` run every lane; manual runs and pull requests labelled `test:full` run everything. The gate accepts a
-  skipped job only when the plan succeeded and said its lane was unaffected, and `ci-esta check-workflow` in
-  `lint-ci` keeps the job conditions, the gate and the lane file in agreement. The optional Dryer comparer runs in
-  its own `dryer.yml` workflow, outside the gate.
+  `pyproject.toml` normally run every lane. Use `test:full` for full validation. Any `test:*` label, a rerun,
+  a stale base or an API error disables the release shortcut.
+- **Release checks.** On a first-attempt Release Please PR, CI-esta verifies that the project, lock, manifest and
+  module versions advance together, with only an optional changelog edit. The gate can then waive the ordinary
+  suites. Workflow lint and all three consumer installs remain required. Linux also verifies the lock offline,
+  builds both distributions, checks their metadata and tests isolated installs against the verified version.
+  Other changes follow normal lane selection. The optional Dryer workflow stays outside the gate.
 - **Assets.** Regenerate them from `docs/assets/lint.png` with `uv run --with pillow python scripts/make_assets.py`, then
   `uv run --with playwright==1.58.0 python scripts/render_png.py`.
