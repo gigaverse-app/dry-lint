@@ -636,6 +636,8 @@ def run(transport: httpx.BaseTransport | None = None) -> int:
         write_outputs(mode=mode, exit_code=0)
         return 0
     store, report, body = work / "verdicts", work / "report.json", work / "comment.md"
+    if mode == "sweep" and flag("INPUT_SWEEP_CHECKPOINT"):
+        store = work / ("scheduled-verdicts" if scheduled_checkpoint(mode) else "manual-verdicts")
     report.unlink(missing_ok=True)
     body.unlink(missing_ok=True)
     judge = resolve_judge(env("INPUT_JUDGE"), any(env(key) for key in JUDGE_KEYS))
@@ -692,7 +694,7 @@ def run(transport: httpx.BaseTransport | None = None) -> int:
         if scheduled_checkpoint(mode) and store.is_dir():
             save_sweep(work / "sweep.jsonl", DirectoryStore(store))
         write_summary(body)
-        write_outputs(mode=mode, exit_code=code)
+        write_outputs(mode=mode, exit_code=code, sweep_updated=str(code == 0 and flag("INPUT_SWEEP_UPDATE")).lower())
         return code
 
     if mode == "detect":

@@ -171,6 +171,9 @@ inputs:
     default: ${{ github.token }}
 
 outputs:
+  sweep-updated:
+    description: True only when the complete sweep succeeded with sweep-update enabled.
+    value: ${{ steps.run.outputs.sweep-updated }}
   models-checked:
     description: Whether this run completed the model review pass (including an empty inventory).
     value: ${{ steps.run.outputs.models-checked }}

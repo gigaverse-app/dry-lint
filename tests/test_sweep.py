@@ -581,11 +581,15 @@ def test_written_files_keep_the_repositorys_newlines_and_a_new_block_gets_a_head
 
 
 def test_incomplete_sweep_reports_budget_without_advancing(repo, tmp_path, twin_judge, capsys):
+    repo.write(
+        "src/third.py",
+        (repo.root / "src/widgets/caption.py").read_text().replace("preview_caption_text", "third_caption"),
+    )
     repo.write(".dry-lint.toml", f'[prices]\n"command:{Path(sys.executable).name}" = [0, 1000]\n')
     repo.commit()
     report_path = tmp_path / "audit.json"
     assert sweep(repo, tmp_path, twin_judge, "--init", "--report", str(report_path), "--budget-usd", "0") == 2
     assert "deferred by the judge budget" in capsys.readouterr().err
     report = Report.model_validate_json(report_path.read_bytes())
-    assert report.deferred and report.judging.spend[0].skipped == report.deferred
+    assert report.deferred > 1 and report.judging.spend[0].skipped == report.deferred
     assert not (repo.root / ".dry-lint/baseline.json").exists()

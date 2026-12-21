@@ -235,6 +235,8 @@ class LangChainJudge:
         self.model, self.effort, self.workers, self.max_tokens = model, effort, workers, max_tokens
         self.thinking = thinking
         self.schema = DiagnosedVerdictPromptSchema if diagnostics else DuplicateVerdictPromptSchema
+        # Every estimate in a large sweep uses exactly the same serialized schema, including field order.
+        self._schema_text = json.dumps(self.schema.model_json_schema())
         setup = f":{model}:{effort or 'default'}"
         if not thinking:
             setup += ":no-thinking"
@@ -291,7 +293,7 @@ class LangChainJudge:
 
     def input_text(self, candidate: Candidate) -> str:
         """Everything the model reads, for cost estimates and reservations: the question and the schema."""
-        return STRUCTURED_RULES + self._sources(candidate) + json.dumps(self.schema.model_json_schema())
+        return STRUCTURED_RULES + self._sources(candidate) + self._schema_text
 
     def messages(self, candidate: Candidate) -> list[Any]:
         """One user turn: the rules as a cached block, then this pair's sources."""

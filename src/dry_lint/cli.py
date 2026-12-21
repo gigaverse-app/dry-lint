@@ -127,11 +127,13 @@ def judged(
     scope: str = "change",
     family_discovery=None,
     idle: bool = False,
+    sweep_debt: set[str] | None = None,
 ) -> Report:
     # `idle`: there is nothing to ask, so no judge starts and a missing key cannot fail the run.
     store = open_store(settings, root, args.store)
     judging = Judging(settings, None, None, store) if idle else Judging.configured(settings, store)
     judging.family_recovery = family_discovery
+    judging.sweep_debt = sweep_debt
     if settings.discovery.enabled and scope == "change":
         if run.pull_request is None:
             run.session = args.session or run.session or git(root, "symbolic-ref", "--short", "-q", "HEAD", check=False)
@@ -429,6 +431,20 @@ def card_key(args: argparse.Namespace, readme: str) -> str:
     return counter_key(repository_id) if repository_id else readme_key(readme)
 
 
+def write_sweep_report(path: Path, report: Report) -> None:
+    """Write the same JSON one pair at a time. Full sweeps can carry gigabytes of repeated source."""
+    with path.open("w", encoding="utf-8") as stream:
+        stream.write(report.model_dump_json(exclude={"findings", "filtered"})[:-1])
+        for key, entries in (("findings", report.findings), ("filtered", report.filtered)):
+            stream.write(f',"{key}":[')
+            for index, entry in enumerate(entries):
+                if index:
+                    stream.write(",")
+                stream.write(entry.model_dump_json())
+            stream.write("]")
+        stream.write("}\n")
+
+
 def sweep(root: Path, settings: Settings, args: argparse.Namespace) -> int:
     if settings.discovery.families is not None:
         raise ValueError("Operation-family discovery requires a change campaign; use check with an immutable base")
@@ -446,18 +462,22 @@ def sweep(root: Path, settings: Settings, args: argparse.Namespace) -> int:
     # A whole-repository audit reads committed code; only matching committed review can settle its pairs.
     candidates = reviewed(root, candidates, committed=True)
     report = judged(
-        candidates, settings, root, args, run_info(root, None), 0, functions=len(detector.functions), scope="repository"
+        candidates,
+        settings,
+        root,
+        args,
+        run_info(root, None),
+        0,
+        functions=len(detector.functions),
+        scope="repository",
+        sweep_debt={entry.key for entry in baseline.entries if entry.state == "remaining"} if baseline else set(),
     )
-    try:
-        require_complete(report)
-    except ValueError:
-        # Keep requested evidence on a partial sweep. Never let an incomplete pass reach the ratchet.
-        if args.report:
-            args.report.write_text(as_json(report) + "\n", encoding="utf-8")
-        raise
+    if args.report:
+        write_sweep_report(args.report, report)
+    require_complete(report)
     # Render the full backlog, while enforcing only duplicates outside the immutable accepted set.
-    output_args = argparse.Namespace(**{**vars(args), "baseline": None, "warn_only": True})
-    finish(report, settings, output_args)
+    output_args = argparse.Namespace(**{**vars(args), "baseline": None, "warn_only": True, "report": None})
+    finish(report, settings, output_args, prepared=True)
     if baseline and any(f.blocking for f in baseline.apply(report).findings):
         print("dry-lint: new or changed duplicates found; baseline and cleanup totals were not updated")
         return 1

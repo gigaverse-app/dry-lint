@@ -67,7 +67,8 @@ Budget changes and human pattern decisions do not change that detection contract
 When the weekly queue exceeds one budget, keep completed verdicts across runs. Use one sweep per job,
 serialize scheduled runs, and grant that job only `actions: read` and `contents: read` to restore its own artifacts.
 The action remains read-only by default. Set `sweep-update: 'true'` to record cleanup in the working tree
-after the audit passes. No second paid sweep is needed.
+after the audit passes. The action returns `sweep-updated: true` only on that successful path.
+No second paid sweep is needed.
 
 ```yaml
 - uses: gigaverse-app/dry-lint@v1
@@ -89,7 +90,9 @@ Artifact lookup and download failures stop before spending. Manual runs neither 
 
 Artifacts expire after 30 days and contain verdicts, including judge explanations and function names.
 Only enable this in repositories where artifact readers may see that material. Each invocation retains
-its original budget. An incomplete run exits 2 and reports deferred pairs. Its requested JSON report
+its original budget. Single-judge sweeps now ask about active baseline pairs first within each policy
+priority and save batches of 64 answers, so an outage preserves earlier batches. Every other candidate
+still needs a judgment before the baseline can advance. An incomplete run exits 2 and reports deferred pairs. Its requested JSON report
 remains available for review. Keep the same `--store` directory to resume local runs. A backlog
 can still grow if new work arrives faster than the budget covers.
 

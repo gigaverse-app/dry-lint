@@ -106,6 +106,7 @@ def test_a_sweep_action_audits_without_mutating_the_baseline(
     )
     assert action.main(["run"]) == 0
     assert outputs(tmp_path)["mode"] == "sweep"
+    assert outputs(tmp_path)["sweep-updated"] == "false"
     assert baseline.read_bytes() == before
 
 
@@ -1508,6 +1509,7 @@ def test_only_scheduled_sweeps_checkpoint_even_on_a_budget_stop(
     assert action.main(["run"]) == 2
     assert (repo.root / ".dry-lint/baseline.json").read_bytes() == before
     assert judge_calls(tmp_path) == calls + 1
+    assert outputs(tmp_path)["sweep-updated"] == "false"
     assert checkpoint.exists() == (event == "schedule")
     if event == "schedule":
         (work / "previous").mkdir()
@@ -1516,13 +1518,21 @@ def test_only_scheduled_sweeps_checkpoint_even_on_a_budget_stop(
             invalid = json.loads(records.splitlines()[0])
             invalid["key"] = "../../escape"
             (work / "previous/sweep.jsonl").write_bytes(records + b"bad\n" + json.dumps(invalid).encode())
-            for record in (work / "verdicts").glob("*.json"):
+            for record in (work / "scheduled-verdicts").glob("*.json"):
                 record.unlink()
             assert action.main(["run"]) == (0 if count == total else 2)
+            assert outputs(tmp_path)["sweep-updated"] == str(count == total).lower()
             assert not (work.parent / "escape.json").exists()
             assert len(checkpoint.read_text().splitlines()) == count
             assert judge_calls(tmp_path) == calls + count
         assert "Duplicate code" in (repo.root / "README.md").read_text()
+        (work / "previous/sweep.jsonl").write_bytes(checkpoint.read_bytes())
+        changed = repo.root / "src/widgets/caption.py"
+        changed.write_text(changed.read_text().replace("max_len - 1", "max_len - 2"))
+        repo.commit()
+        assert action.main(["run"]) != 0
+        assert judge_calls(tmp_path) == calls + total + 1
+        assert not (work / "verdicts").exists()
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "pull_request"])
