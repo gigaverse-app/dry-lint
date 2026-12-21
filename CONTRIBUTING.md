@@ -41,10 +41,14 @@ Windows. The ordinary pytest suite stays offline.
   silently add dependencies to unrelated tests. `ci-esta lanes
   --base origin/main` shows what a change would run and why. [.github/test-lanes.json](.github/test-lanes.json)
   holds the one rule the graphs cannot see: `dogfood` judges every changed source file. Lockfiles and
-  `pyproject.toml` normally run every lane. Use `test:full` for full validation. Any `test:*` label, a rerun,
-  a stale base or an API error disables the release shortcut.
-- **Release checks.** On a first-attempt Release Please PR, CI-esta verifies that the project, lock, manifest and
-  module versions advance together, with only an optional changelog edit. The gate can then waive the ordinary
+  `pyproject.toml` normally run every lane. Use `test:full` for full validation. A `test:*` label, a stale base,
+  an API error or a rerun after jobs already ran disables the release shortcut.
+- **Release checks.** Only `select-tests` gets `actions: read` to verify an approval before the first job ran.
+  GitHub can number that first execution as attempt 2. We opt in with `allow-approved-first-run` so CI-esta
+  can verify that attempt 1 required approval for the GitHub Actions bot and started zero jobs.
+  If CI-esta lacks this input or cannot verify the approval, attempt 2 follows normal CI.
+  On the first execution CI-esta verifies that the project, lock, manifest and module versions advance
+  together, with only an optional changelog edit. The gate can then waive the ordinary
   suites. Workflow lint and all three consumer installs remain required. Linux also verifies the lock offline,
   builds both distributions, checks their metadata and tests isolated installs against the verified version.
   Other changes follow normal lane selection. The optional Dryer workflow stays outside the gate.

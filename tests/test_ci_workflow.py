@@ -52,10 +52,22 @@ def test_self_check_validates_mode_and_result(output_check: dict, expected_mode:
     assert (result.returncode == 0) == (mode == expected_mode and code in {"0", "1"}), result.stdout + result.stderr
 
 
+def test_only_selector_can_read_workflow_attempts(ci_workflow: dict) -> None:
+    jobs = ci_workflow["jobs"]
+    assert ci_workflow["permissions"] == {"contents": "read"}
+    assert jobs["select-tests"]["permissions"] == {"contents": "read", "pull-requests": "read", "actions": "read"}
+    for name, job in jobs.items():
+        if name != "select-tests":
+            permissions = job.get("permissions", ci_workflow["permissions"])
+            assert isinstance(permissions, dict) and permissions.get("actions", "none") == "none"
+
+
 def test_release_scope_only_waives_ordinary_suites(ci_workflow: dict) -> None:
     jobs = ci_workflow["jobs"]
     steps = {s["id"]: s for s in jobs["select-tests"]["steps"] if "id" in s}
+    assert steps["release"]["uses"] == "gigaverse-app/ci-esta/actions/release-scope@v1"
     assert steps["release"]["with"] == {
+        "allow-approved-first-run": "true",
         "profile": "python-module",
         "branch": "release-please--branches--main--components--dry-lint",
     }
