@@ -41,9 +41,16 @@ Windows. The ordinary pytest suite stays offline.
   silently add dependencies to unrelated tests. `ci-esta lanes
   --base origin/main` shows what a change would run and why. [.github/test-lanes.json](.github/test-lanes.json)
   holds the one rule the graphs cannot see: `dogfood` judges every changed source file. Lockfiles and
-  `pyproject.toml` run every lane; manual runs and pull requests labelled `test:full` run everything. The gate accepts a
-  skipped job only when the plan succeeded and said its lane was unaffected, and `ci-esta check-workflow` in
-  `lint-ci` keeps the job conditions, the gate and the lane file in agreement. The optional Dryer comparer runs in
-  its own `dryer.yml` workflow, outside the gate.
+  `pyproject.toml` run every lane; manual runs, weekly scheduled runs, and pull requests labelled `test:full` (or any
+  `test:*` label) run everything. On first-attempt Release Please pull requests from
+  `release-please--branches--main--components--dry-lint`, `actions/release-scope` (`profile: python-module`) verifies
+  the exact merge diff before `plan-work`: when only `pyproject.toml`, `uv.lock`, `.release-please-manifest.json`,
+  `src/dry_lint/__init__.py` (`__version__` literal only) and `CHANGELOG.md` change, `Validation gate` natively waives
+  the skipped ordinary suites while keeping `lint-ci`, `package-integrity` (version/module checks, `uv build`, `twine
+  check`, clean wheel/sdist and lightweight installs) and `consumer-install` mandatory. Reruns, overrides, API errors,
+  stale bases and any other edits fail closed to normal CI. The gate otherwise accepts a skipped job only when the plan
+  succeeded and said its lane was unaffected, and `ci-esta check-workflow` in `lint-ci` keeps the job conditions, the
+  gate and the lane file in agreement. The optional Dryer comparer runs in its own `dryer.yml` workflow, outside the
+  gate.
 - **Assets.** Regenerate them from `docs/assets/lint.png` with `uv run --with pillow python scripts/make_assets.py`, then
   `uv run --with playwright==1.58.0 python scripts/render_png.py`.
