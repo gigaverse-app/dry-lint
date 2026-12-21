@@ -21,7 +21,8 @@ jobs:
     name: Select tests
     runs-on: ubuntu-latest
     permissions:
-      # actions/release-scope verifies live PR state (pulls.get) and default-branch tip (repos.getBranch).
+      # Verify the live PR, branch tip and whether the bot needed approval before any job ran.
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -36,6 +37,7 @@ jobs:
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
         uses: gigaverse-app/ci-esta/actions/release-scope@v1
         with:
+          allow-approved-first-run: 'true'
           profile: python-module
           branch: release-please--branches--main--components--dry-lint
       - id: plan
