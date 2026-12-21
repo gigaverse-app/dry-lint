@@ -1,5 +1,8 @@
+from unittest.mock import patch
+
 import pytest
 
+from dry_lint import schema_policy
 from dry_lint.cli import main
 from dry_lint.detector import Detector
 from dry_lint.model_review import profile
@@ -82,6 +85,32 @@ def test_schema_contract_reports_naming_and_ownership(tmp_path, capsys, source, 
     repo.commit()
     assert main(["schema-check", "--root", str(repo.root), "--all"]) == 1
     assert expected in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_identical_sources_need_one_audit_but_deleted_declarations_affect_unchanged_callers(tmp_path, capsys, staged):
+    repo = Repo(tmp_path / "repo")
+    repo.write(".dry-lint.toml", CONFIG)
+    repo.write("prompt.py", PROMPT)
+    repo.write("use.py", "import prompt\nllm.with_structured_output(prompt.AnswerPromptSchema)\n")
+    repo.commit()
+    repo.git("checkout", "-qb", "feature")
+    repo.write("README.md", "Metadata only")
+    repo.git("add", "README.md")
+    if not staged:
+        repo.commit()
+    args = ["schema-check", "--root", str(repo.root), *(["--staged"] if staged else ["--base", "main"])]
+    with patch.object(schema_policy, "audit", wraps=schema_policy.audit) as audit:
+        assert main(args) == 0
+        assert audit.call_count == 1
+    assert main([*args, "--all"]) == 1
+    assert "file-privacy" in capsys.readouterr().out
+
+    repo.git("rm", "prompt.py")
+    if not staged:
+        repo.commit()
+    assert main(args) == 1
+    assert "use.py:2: unresolved-root" in capsys.readouterr().out
 
 
 def test_staged_import_escape_cannot_be_hidden_by_worktree_edits(tmp_path, capsys):

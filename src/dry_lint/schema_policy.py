@@ -216,18 +216,20 @@ def check(root: Path, settings, args) -> int:
     policy = settings.models.schema_policy
     if policy is None:
         raise ValueError("schema-check requires an explicit models.schema_policy")
+
+    def read_sources(revision: str) -> dict[str, str]:
+        return {path: source.decode("utf-8") for path, source in tree_blobs(root, revision, settings).items()}
+
     revision = git(root, "write-tree") if args.staged else "HEAD"
-    sources = {path: source.decode("utf-8") for path, source in tree_blobs(root, revision, settings).items()}
+    sources = read_sources(revision)
     issues = audit(sources, policy)
     if not args.all:
         changed = changed_lines(root, args.base, args.staged)
         base = "HEAD" if args.staged else git(root, "merge-base", base_ref(root, args.base), "HEAD")
-        previous = {
-            issue.key
-            for issue in audit(
-                {path: source.decode("utf-8") for path, source in tree_blobs(root, base, settings).items()}, policy
-            )
-        }
+        # Both audits use the same policy. Compare complete snapshots: a deleted or renamed
+        # declaration can change the meaning of an import in an untouched file.
+        original = read_sources(base)
+        previous = {issue.key for issue in (issues if original == sources else audit(original, policy))}
         issues = [issue for issue in issues if issue.path in changed or issue.key not in previous]
     for issue in issues:
         print(issue.text())
