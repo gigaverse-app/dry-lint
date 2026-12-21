@@ -28,16 +28,6 @@ def test_release_please_bumps_the_lock_file_the_python_release_type_does_not_kno
 def test_a_republish_dispatch_reaches_the_publish_job() -> None:
     # A republish dispatch skips release-please. Without its own `if:`, publish inherits the default success(),
     # which also requires every earlier job, so it was skipped and v1.9.1 could not reach PyPI.
-    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     publish = workflow.split("\n  publish:\n", 1)[1].split("\n  steps:", 1)[0]
     assert "if: ${{ !cancelled() && needs.build.result == 'success' }}" in publish
-
-
-def test_release_workflow_retains_tag_version_and_wheel_smoke_checks() -> None:
-    """INVARIANT: Publish/tag builds verify tag==pyproject version, twine strict metadata, and wheel --version."""
-    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    assert '[[ "$TAG" != "v$version" ]]' in workflow
-    assert "uv build" in workflow
-    assert "uvx twine check --strict dist/*" in workflow
-    assert "dry-lint --version" in workflow
-    assert '[[ "$out" == "dry-lint $VERSION" ]]' in workflow

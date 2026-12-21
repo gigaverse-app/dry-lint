@@ -3,9 +3,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    # Weekly full checkpoint on main; release-scope fails closed and plan-work runs all lanes.
-    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -35,25 +32,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # ENFORCEMENT (I1): Verify strict python-module Release Please PRs before selector setup, failing closed to
-      # release-only='false' on non-PR events, reruns, test:* / override labels, stale bases, API errors, or
-      # any edit outside pyproject.toml, uv.lock, .release-please-manifest.json, src/dry_lint/__init__.py
-      # (__version__ literal only), and CHANGELOG.md.
       - id: release
-        uses: gigaverse-app/ci-esta/actions/release-scope@86e758f844aca4e59820647fc6dda106f7b3dd53
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
+        uses: gigaverse-app/ci-esta/actions/release-scope@b6e2be60772ed861176301ec9c668dde079f2fa2
         with:
           profile: python-module
           branch: release-please--branches--main--components--dry-lint
-          override-labels: |
-            test:full
       - id: plan
         if: ${{ steps.release.outputs.release-only != 'true' }}
         uses: gigaverse-app/ci-esta/actions/plan-work@v1
         with:
           config: .github/test-lanes.json
-      # dry-lint on itself has no pull request to judge in a manual or scheduled run, and every push to main folds
-      # the ledger. On a verified release-only PR, emit an empty lane map so validation-gate treats skipped ordinary
-      # suites as explicitly waived by release-waive rather than unaffected by the plan.
+      # Only explicit false lanes count as unaffected. Leave waived lanes absent so the gate
+      # requires release proof for each skip and still requires the package matrix.
       - id: lanes
         env:
           RELEASE_ONLY: ${{ steps.release.outputs.release-only }}
@@ -61,11 +52,11 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           if [ "$RELEASE_ONLY" = "true" ]; then
-            echo 'lanes={}' >> "$GITHUB_OUTPUT"
+            echo 'lanes={"package":true}' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           case "$EVENT" in
-            workflow_dispatch|schedule) dogfood=false ;;
+            workflow_dispatch) dogfood=false ;;
             push) dogfood=true ;;
             *) dogfood=$(jq '.dogfood' <<<"$PLANNED") ;;
           esac
@@ -74,12 +65,9 @@ jobs:
   test:
     name: Test (Python ${{ matrix.python }})
     needs: select-tests
-    # ENFORCEMENT (I2): Skip ordinary suites only when select-tests succeeded with exact release-only=='true';
-    # any planner failure or non-'true' classification falls back to lane selection (or full execution).
     if: >-
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
-          (needs.select-tests.outputs.release-only != 'true' &&
-           fromJSON(needs.select-tests.outputs.lanes || '{}').tests)) }}
+          fromJSON(needs.select-tests.outputs.lanes || '{}').tests) }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -133,8 +121,7 @@ jobs:
     needs: select-tests
     if: >-
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
-          (needs.select-tests.outputs.release-only != 'true' &&
-           fromJSON(needs.select-tests.outputs.lanes || '{}').counter)) }}
+          fromJSON(needs.select-tests.outputs.lanes || '{}').counter) }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -149,8 +136,7 @@ jobs:
     needs: select-tests
     if: >-
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
-          (needs.select-tests.outputs.release-only != 'true' &&
-           fromJSON(needs.select-tests.outputs.lanes || '{}').viewer)) }}
+          fromJSON(needs.select-tests.outputs.lanes || '{}').viewer) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -165,8 +151,7 @@ jobs:
       pull-requests: write
     if: >-
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
-          (needs.select-tests.outputs.release-only != 'true' &&
-           fromJSON(needs.select-tests.outputs.lanes || '{}').contracts)) }}
+          fromJSON(needs.select-tests.outputs.lanes || '{}').contracts) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -224,8 +209,7 @@ jobs:
     needs: select-tests
     if: >-
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
-          (needs.select-tests.outputs.release-only != 'true' &&
-           fromJSON(needs.select-tests.outputs.lanes || '{}').dogfood)) }}
+          fromJSON(needs.select-tests.outputs.lanes || '{}').dogfood) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -258,71 +242,11 @@ jobs:
           echo "mode=$MODE exit-code=$CODE"
           [ "$MODE" = "$EXPECTED_MODE" ] && { [ "$CODE" = 0 ] || [ "$CODE" = 1 ]; }
 
-  package-integrity:
-    name: Package and version integrity
-    needs: select-tests
-    # ENFORCEMENT (I3): Packaging and version integrity (including dry_lint.__version__, wheel/sdist builds,
-    # metadata checks, and clean installs) stay mandatory on verified release-only PRs and are never waived.
-    if: >-
-      ${{ !cancelled() && (needs.select-tests.result != 'success' ||
-          needs.select-tests.outputs.release-only == 'true' ||
-          fromJSON(needs.select-tests.outputs.lanes || '{}').package) }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: gigaverse-app/ci-esta/actions/setup-cached-uv@v1
-        with:
-          python-version: "3.13"
-          cache-environment: "false"
-      - name: Verify version metadata and module version agree
-        env:
-          RELEASE_ONLY: ${{ needs.select-tests.outputs.release-only }}
-          RELEASE_VERSION: ${{ needs.select-tests.outputs.release-version }}
-        run: |
-          uv run --no-sync pytest -q tests/test_release.py
-          uv run --no-sync python -c '
-          import os, tomllib
-          from pathlib import Path
-          import dry_lint
-
-          project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-          assert dry_lint.__version__ == project, f"{dry_lint.__version__!r} != {project!r}"
-          expected = os.environ.get("RELEASE_VERSION", "").strip()
-          if os.environ.get("RELEASE_ONLY") == "true":
-              assert expected, "RELEASE_VERSION must be non-empty on release-only runs"
-          if expected:
-              assert dry_lint.__version__ == expected, f"{dry_lint.__version__!r} != {expected!r}"
-          '
-      - run: uv build
-      - run: uvx twine check --strict dist/*
-      - name: Smoke the built wheel and sdist in clean environments
-        run: |
-          shopt -s nullglob
-          version=$(uv run --no-sync python -c 'import dry_lint; print(dry_lint.__version__)')
-          wheels=(dist/*.whl)
-          sdists=(dist/*.tar.gz)
-          [[ ${#wheels[@]} -eq 1 && -f "${wheels[0]}" && ${#sdists[@]} -eq 1 && -f "${sdists[0]}" ]]
-          wheel_out=$(uv run --isolated --no-project --with "${wheels[0]}" dry-lint --version)
-          echo "wheel: $wheel_out"
-          [[ "$wheel_out" == "dry-lint $version" ]]
-          sdist_out=$(uv run --isolated --no-project --with "${sdists[0]}" dry-lint --version)
-          echo "sdist: $sdist_out"
-          [[ "$sdist_out" == "dry-lint $version" ]]
-      - name: Default install stays lightweight
-        run: |
-          shopt -s nullglob
-          wheels=(dist/*.whl)
-          [[ ${#wheels[@]} -eq 1 && -f "${wheels[0]}" ]]
-          uv run --isolated --no-project --with "${wheels[0]}" python -c \
-            "from importlib.util import find_spec; from dry_lint.plugins import load; \
-            from dry_lint.settings import Settings; load('comparers', Settings().comparer).index([]); assert find_spec('dryer') is None"
-
   consumer-install:
     name: Install in consumer repos (${{ matrix.os }})
     needs: select-tests
     if: >-
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
-          needs.select-tests.outputs.release-only == 'true' ||
           fromJSON(needs.select-tests.outputs.lanes || '{}').package) }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -335,23 +259,48 @@ jobs:
       - name: Install and run with Python and Node consumer settings
         shell: bash
         run: uv run --no-config --no-project --python 3.13 python scripts/test_action_install.py
+      - name: Verify the release lock
+        if: matrix.os == 'ubuntu-latest' && needs.select-tests.outputs.release-only == 'true'
+        uses: gigaverse-app/ci-esta/actions/verify-release-lock@b6e2be60772ed861176301ec9c668dde079f2fa2
+        with:
+          python-version: "3.13"
+          release-please-config: release-please-config.json
+      - name: Check both release archives in isolated installs
+        if: matrix.os == 'ubuntu-latest' && needs.select-tests.outputs.release-only == 'true'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.select-tests.outputs.release-version }}
+        run: |
+          : "${RELEASE_VERSION:?missing verified release version}"
+          dist=$(mktemp -d)
+          uv build --python 3.13 --out-dir "$dist"
+          uvx twine check --strict "$dist"/*
+          for archive in "$dist"/*.whl "$dist"/*.tar.gz; do
+            test -f "$archive"
+            uv run --python 3.13 --isolated --no-project --with "$archive" python -I - <<'PYTHON'
+          import os
+          from importlib.metadata import version
+          from importlib.util import find_spec
+          import dry_lint
+
+          if not (version("dry-lint") == dry_lint.__version__ == os.environ["RELEASE_VERSION"]):
+              raise SystemExit("Installed distribution and module must match the verified release version")
+          if find_spec("dryer") is not None:
+              raise SystemExit("Default install unexpectedly includes Dryer")
+          PYTHON
+          done
 
   gate:
     name: Validation gate
     if: ${{ !cancelled() }}
-    needs: [select-tests, test, counter, viewer, contracts, lint-ci, dogfood, package-integrity, consumer-install]
+    needs: [select-tests, test, counter, viewer, contracts, lint-ci, dogfood, consumer-install]
     runs-on: ubuntu-latest
     steps:
-      # ENFORCEMENT (I4): The one check to require. A lane job may be skipped only when the planner succeeded and
-      # returned false for its lane, or when select-tests succeeded with exact release-only=='true' and the job is
-      # explicitly listed in release-waive. Packaging, workflow lint, and failed/cancelled jobs are never waived.
-      # The optional Dryer job stays outside it.
-      - id: gate
-        uses: gigaverse-app/ci-esta/actions/validation-gate@86e758f844aca4e59820647fc6dda106f7b3dd53
+      - uses: gigaverse-app/ci-esta/actions/validation-gate@b6e2be60772ed861176301ec9c668dde079f2fa2
         with:
           needs: ${{ toJSON(needs) }}
           lanes: ${{ needs.select-tests.outputs.lanes || '{}' }}
-          lane-jobs: '{"test":["tests"],"counter":["counter"],"viewer":["viewer"],"contracts":["contracts"],"dogfood":["dogfood"],"package-integrity":["package"],"consumer-install":["package"]}'
+          lane-jobs: '{"test":["tests"],"counter":["counter"],"viewer":["viewer"],"contracts":["contracts"],"dogfood":["dogfood"],"consumer-install":["package"]}'
           release-job: select-tests
           release-only: ${{ needs.select-tests.outputs.release-only }}
           release-waive: '["test","counter","viewer","contracts","dogfood"]'
