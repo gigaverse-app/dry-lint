@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.26.0](https://github.com/gigaverse-app/dry-lint/compare/v1.25.1...v1.26.0) (2026-12-21)
+
+
+### Features
+
+* **sweep:** resume scheduled audits and record cleanup in one pass ([#257](https://github.com/gigaverse-app/dry-lint/issues/257)) ([32b4e86](https://github.com/gigaverse-app/dry-lint/commit/32b4e86b01a99ce2cbc88944af8c80b19fe96bb0))
+
+
+### Performance Improvements
+
+* **discovery:** avoid redundant indexes and schema audits on unchanged inputs ([#254](https://github.com/gigaverse-app/dry-lint/issues/254)) ([d1705a2](https://github.com/gigaverse-app/dry-lint/commit/d1705a2ebc32c615b1c8146380c9b6f473a017de))
+
 ## [1.25.1](https://github.com/gigaverse-app/dry-lint/compare/v1.25.0...v1.25.1) (2026-11-30)
 
 
