@@ -62,6 +62,37 @@ Detection scope, extractors, comparer, thresholds and judge configuration are bo
 them requires an explicitly reviewed migration; ordinary sweeps cannot manufacture progress by narrowing scope.
 Budget changes and human pattern decisions do not change that detection contract.
 
+## Resume a large scheduled sweep
+
+When the weekly queue exceeds one budget, keep completed verdicts across runs. Use one sweep per job,
+serialize scheduled runs, and grant that job only `actions: read` and `contents: read` to restore its own artifacts.
+The action remains read-only by default. Set `sweep-update: 'true'` to record cleanup in the working tree
+after the audit passes. No second paid sweep is needed.
+
+```yaml
+- uses: gigaverse-app/dry-lint@v1
+  with:
+    mode: sweep
+    baseline: .dry-lint/baseline.json
+    require-complete: 'true'
+    budget-usd: '5'
+    sweep-checkpoint: 'true'
+    sweep-update: 'true'
+    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+`sweep-checkpoint` replaces the ordinary cache for sweeps. A scheduled run reads the newest available
+checkpoint among the previous five completed schedules of this same workflow, branch, job and repository.
+A failed audit can contribute judgments but can never grant clearance. The normal store rules recheck every
+pair, including changed logic and judge versions. Missing or invalid records require fresh judgments.
+Artifact lookup and download failures stop before spending. Manual runs neither consume nor supply checkpoints.
+
+Artifacts expire after 30 days and contain verdicts, including judge explanations and function names.
+Only enable this in repositories where artifact readers may see that material. Each invocation retains
+its original budget. An incomplete run exits 2 and reports deferred pairs. Its requested JSON report
+remains available for review. Keep the same `--store` directory to resume local runs. A backlog
+can still grow if new work arrives faster than the budget covers.
+
 ## Make the CI check required
 
 ```yaml

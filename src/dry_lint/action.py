@@ -36,8 +36,10 @@ from dry_lint.git import git
 from dry_lint.github import github_event
 from dry_lint.index_github import IndexClient
 from dry_lint.ledger import COUNTER, PullLedger, RepositoryLedger, Tally, counter_key
+from dry_lint.models import SCHEMA, pair_key
 from dry_lint.report import NOTE_SLOT, Report
 from dry_lint.settings import Settings
+from dry_lint.store import DirectoryStore, Record, VerdictStore
 
 ARTIFACT = "dry-lint-candidates"
 OVERRIDE_LABEL = "dry-lint: override"
@@ -459,10 +461,82 @@ def pull_labels(repository: str, number: int, transport: httpx.BaseTransport | N
         return set()
 
 
-def plan() -> int:
+def scheduled_checkpoint(mode: str) -> bool:
+    return mode == "sweep" and flag("INPUT_SWEEP_CHECKPOINT") and env("GITHUB_EVENT_NAME") == "schedule"
+
+
+def previous_sweep(transport: httpx.BaseTransport | None) -> str:
+    """Only this workflow's own default-branch schedules, including incomplete audits. No PR artifacts."""
+    repository = env("GITHUB_REPOSITORY")
+    # A schedule always runs on the default branch. Its payload can omit repository.default_branch.
+    ref = env("GITHUB_REF")
+    path = env("GITHUB_WORKFLOW_REF").removeprefix(f"{repository}/").removesuffix(f"@{ref}")
+    if not ref.startswith("refs/heads/") or not path.startswith(".github/workflows/"):
+        raise ValueError("Scheduled checkpoint requires a branch and workflow ref")
+    branch = ref.removeprefix("refs/heads/")
+    api = sticky.GitHub(env("GITHUB_TOKEN"), env("GITHUB_API_URL", "https://api.github.com"), transport)
+    with api.client as client:
+        prefix = f"/repos/{repository}/actions"
+        runs = (
+            client.get(
+                f"{prefix}/workflows/{Path(path).name}/runs",
+                params={"branch": branch, "event": "schedule", "status": "completed", "per_page": 5},
+            )
+            .raise_for_status()
+            .json()
+        )
+        name = f"dry-lint-sweep-{env('GITHUB_JOB')}"
+        for run in runs["workflow_runs"]:
+            if (
+                run.get("path") != path
+                or run.get("event") != "schedule"
+                or run.get("status") != "completed"
+                or run.get("head_branch") != branch
+                or (run.get("head_repository") or {}).get("full_name") != repository
+            ):
+                continue
+            run_id = int(run["id"])
+            artifacts = client.get(f"{prefix}/runs/{run_id}/artifacts", params={"name": name}).raise_for_status().json()
+            if any(a["name"] == name and not a["expired"] for a in artifacts["artifacts"]):
+                return str(run_id)
+    return ""
+
+
+def restore_sweep(path: Path, store: DirectoryStore) -> None:
+    """Rehydrate only well-formed pair records. Normal lookup decides whether each answer is still valid."""
+    if not path.is_file():
+        print("dry-lint: starting scheduled sweep without a checkpoint")
+        return
+    loaded = invalid = 0
+    with path.open("rb") as lines:
+        for line in lines:
+            try:
+                record = Record.model_validate_json(line)
+                if record.schema_version != SCHEMA or record.key != pair_key(*record.pair):
+                    raise ValueError("Incompatible verdict record")
+            except ValueError:
+                invalid += 1
+                continue
+            store.put(record.key, line)
+            loaded += 1
+    print(f"dry-lint: restored {loaded} verdict record(s), ignored {invalid} invalid record(s)")
+
+
+def save_sweep(path: Path, store: DirectoryStore) -> None:
+    """One portable artifact per job, independent of the runner cache's retention and path."""
+    with path.open("w", encoding="utf-8") as stream:
+        for record in VerdictStore(store).records():
+            stream.write(record.model_dump_json() + "\n")
+    write_outputs(checkpoint="true")
+
+
+def plan(transport: httpx.BaseTransport | None = None) -> int:
     event_name, event = env("GITHUB_EVENT_NAME"), github_event()
+    mode = resolve_mode(env("INPUT_MODE", "auto"), event_name, event)
+    if scheduled_checkpoint(mode):
+        write_outputs(checkpoint_run=previous_sweep(transport))
     write_outputs(
-        mode=resolve_mode(env("INPUT_MODE", "auto"), event_name, event),
+        mode=mode,
         workflow_run_id=(event.get("workflow_run") or {}).get("id", ""),
     )
     return 0
@@ -596,19 +670,27 @@ def run(transport: httpx.BaseTransport | None = None) -> int:
     repositories.extend(index_arguments)
 
     if mode == "sweep":
+        if scheduled_checkpoint(mode):
+            restore_sweep(work / "previous" / "sweep.jsonl", DirectoryStore(store))
         code, _ = dry_lint(
             "sweep",
+            *(["--update"] if flag("INPUT_SWEEP_UPDATE") else []),
             "--root",
             str(root),
             "--repository",
             env("GITHUB_REPOSITORY"),
             "--branch",
-            (event.get("repository") or {}).get("default_branch", "main"),
-            "--readme",
-            env("INPUT_SWEEP_README", "README.md"),
+            (event.get("repository") or {}).get("default_branch") or env("GITHUB_REF_NAME", "main"),
+            *(
+                ["--readme", readme]
+                if (readme := env("INPUT_SWEEP_README", "README.md")) and (root / readme).is_file()
+                else []
+            ),
             *repositories,
             *judging,
         )
+        if scheduled_checkpoint(mode) and store.is_dir():
+            save_sweep(work / "sweep.jsonl", DirectoryStore(store))
         write_summary(body)
         write_outputs(mode=mode, exit_code=code)
         return code
@@ -744,7 +826,7 @@ def main(argv: list[str] | None = None, transport: httpx.BaseTransport | None = 
     command = (argv if argv is not None else sys.argv[1:])[:1]
     try:
         if command == ["plan"]:
-            return plan()
+            return plan(transport)
         return run(transport)
     except (ValueError, OSError, httpx.HTTPError, subprocess.CalledProcessError) as error:
         action_error(str(error))

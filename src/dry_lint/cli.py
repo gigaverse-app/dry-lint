@@ -448,7 +448,13 @@ def sweep(root: Path, settings: Settings, args: argparse.Namespace) -> int:
     report = judged(
         candidates, settings, root, args, run_info(root, None), 0, functions=len(detector.functions), scope="repository"
     )
-    require_complete(report)
+    try:
+        require_complete(report)
+    except ValueError:
+        # Keep requested evidence on a partial sweep. Never let an incomplete pass reach the ratchet.
+        if args.report:
+            args.report.write_text(as_json(report) + "\n", encoding="utf-8")
+        raise
     # Render the full backlog, while enforcing only duplicates outside the immutable accepted set.
     output_args = argparse.Namespace(**{**vars(args), "baseline": None, "warn_only": True})
     finish(report, settings, output_args)

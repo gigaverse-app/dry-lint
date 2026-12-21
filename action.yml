@@ -149,6 +149,14 @@ inputs:
     description: Accepted duplication baseline relative to working-directory. Implies complete judging.
     required: false
     default: ""
+  sweep-update:
+    description: In sweep mode, update baseline and progress only after the complete audit passes.
+    required: false
+    default: "false"
+  sweep-checkpoint:
+    description: Use a 30-day verdict artifact for scheduled sweeps only. Requires actions read. Other sweeps run isolated.
+    required: false
+    default: "false"
   sweep-readme:
     description: README path for sweep mode's cleanup progress block.
     required: false
@@ -211,7 +219,17 @@ runs:
       shell: bash
       env:
         INPUT_MODE: ${{ inputs.mode }}
+        INPUT_SWEEP_CHECKPOINT: ${{ inputs.sweep-checkpoint }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
       run: python -m dry_lint.action plan
+    - name: Resume scheduled sweep
+      if: steps.plan.outputs.checkpoint-run != ''
+      uses: actions/download-artifact@v8
+      with:
+        name: dry-lint-sweep-${{ github.job }}
+        path: ${{ runner.temp }}/dry-lint/previous
+        run-id: ${{ steps.plan.outputs.checkpoint-run }}
+        github-token: ${{ inputs.github-token }}
     - name: Download candidates
       if: steps.plan.outputs.mode == 'judge'
       continue-on-error: true
@@ -225,14 +243,14 @@ runs:
     # once, so a later invocation never rolls back what an earlier one recorded. Each invocation saves under its own
     # key; the newest save holds them all, and the next run restores that one by the shared prefix.
     - name: Restore verdicts
-      if: (steps.plan.outputs.mode == 'single' || steps.plan.outputs.mode == 'judge' || steps.plan.outputs.mode == 'sweep') && env.DRY_LINT_VERDICTS_RESTORED != 'true'
+      if: (steps.plan.outputs.mode == 'single' || steps.plan.outputs.mode == 'judge' || (steps.plan.outputs.mode == 'sweep' && inputs.sweep-checkpoint != 'true')) && env.DRY_LINT_VERDICTS_RESTORED != 'true'
       uses: actions/cache/restore@v5
       with:
         path: ${{ runner.temp }}/dry-lint/verdicts
         key: dry-lint-verdicts-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-
         restore-keys: dry-lint-verdicts-${{ github.job }}-
     - name: Share the verdicts with later invocations in this job
-      if: steps.plan.outputs.mode == 'single' || steps.plan.outputs.mode == 'judge' || steps.plan.outputs.mode == 'sweep'
+      if: steps.plan.outputs.mode == 'single' || steps.plan.outputs.mode == 'judge' || (steps.plan.outputs.mode == 'sweep' && inputs.sweep-checkpoint != 'true')
       shell: bash
       run: echo "DRY_LINT_VERDICTS_RESTORED=true" >> "$GITHUB_ENV"
     - name: Run
@@ -259,6 +277,8 @@ runs:
         INPUT_WARN_ONLY: ${{ inputs.warn-only }}
         INPUT_REQUIRE_COMPLETE: ${{ inputs.require-complete }}
         INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SWEEP_CHECKPOINT: ${{ inputs.sweep-checkpoint }}
+        INPUT_SWEEP_UPDATE: ${{ inputs.sweep-update }}
         INPUT_SWEEP_README: ${{ inputs.sweep-readme }}
         INPUT_OVERRIDE_LABEL: ${{ inputs.override-label }}
         TYPESAFE_AI_API_KEY: ${{ inputs.typesafe-api-key }}
@@ -268,8 +288,17 @@ runs:
         INPUT_BUDGET_USD: ${{ inputs.budget-usd }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: python -m dry_lint.action run
+    - name: Keep scheduled sweep progress, including partial runs
+      if: always() && steps.run.outputs.checkpoint == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: dry-lint-sweep-${{ github.job }}
+        path: ${{ runner.temp }}/dry-lint/sweep.jsonl
+        retention-days: 30
+        if-no-files-found: error
+        overwrite: true
     - name: Save verdicts
-      if: always() && steps.run.outputs.stored == 'true'
+      if: always() && steps.run.outputs.stored == 'true' && !(steps.plan.outputs.mode == 'sweep' && inputs.sweep-checkpoint == 'true')
       uses: actions/cache/save@v5
       with:
         path: ${{ runner.temp }}/dry-lint/verdicts
