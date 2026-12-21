@@ -1512,6 +1512,7 @@ def test_only_scheduled_sweeps_checkpoint_even_on_a_budget_stop(
     assert outputs(tmp_path)["sweep-updated"] == "false"
     assert checkpoint.exists() == (event == "schedule")
     if event == "schedule":
+        monkeypatch.setenv("DRY_LINT_CHECKPOINT_RUN", "7")
         (work / "previous").mkdir()
         for count in range(2, total + 1):
             records = checkpoint.read_bytes()
@@ -1598,3 +1599,13 @@ def test_checkpoint_api_error_stops_before_paid_work(github_env, monkeypatch, tm
         == 0
     )
     assert outputs(tmp_path)["checkpoint-run"] == ""
+
+
+def test_missing_selected_checkpoint_stops_before_judging(github_env, monkeypatch, tmp_path, capsys):
+    github_env("schedule", {}, mode="sweep", sweep_checkpoint="true")
+    monkeypatch.setenv("DRY_LINT_CHECKPOINT_RUN", "7")
+    with patch.object(action, "dry_lint", return_value=(0, [])) as cli:
+        assert action.main(["run"]) == 2
+        cli.assert_not_called()
+    assert "sweep.jsonl" in capsys.readouterr().out
+    assert not (tmp_path / "runner/dry-lint/sweep.jsonl").exists()

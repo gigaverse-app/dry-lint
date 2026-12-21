@@ -504,9 +504,6 @@ def previous_sweep(transport: httpx.BaseTransport | None) -> str:
 
 def restore_sweep(path: Path, store: DirectoryStore) -> None:
     """Rehydrate only well-formed pair records. Normal lookup decides whether each answer is still valid."""
-    if not path.is_file():
-        print("dry-lint: starting scheduled sweep without a checkpoint")
-        return
     loaded = invalid = 0
     with path.open("rb") as lines:
         for line in lines:
@@ -672,7 +669,7 @@ def run(transport: httpx.BaseTransport | None = None) -> int:
     repositories.extend(index_arguments)
 
     if mode == "sweep":
-        if scheduled_checkpoint(mode):
+        if scheduled_checkpoint(mode) and env("DRY_LINT_CHECKPOINT_RUN"):
             restore_sweep(work / "previous" / "sweep.jsonl", DirectoryStore(store))
         code, _ = dry_lint(
             "sweep",

@@ -60,6 +60,8 @@ def test_a_repository_without_a_markdown_readme_needs_no_edit(path: Path) -> Non
     if path == AUDIT:
         assert "sweep-update: 'true'" in workflow and "sweep-readme: ''" in workflow
         assert "dry-lint sweep" not in workflow
+        assert "id: sweep" in workflow and "UPDATED: ${{ steps.sweep.outputs.sweep-updated }}" in workflow
+        assert workflow.index('test "$UPDATED" = true') < workflow.index("if [[ -f README.md ]]")
         assert workflow.index("model-baseline --update") < workflow.index("if [[ -f README.md ]]")
         assert "dry-lint progress --readme README.md" in workflow
         return

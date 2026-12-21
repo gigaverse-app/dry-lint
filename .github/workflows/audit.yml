@@ -46,6 +46,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: gigaverse-app/dry-lint@v1
+        id: sweep
         with:
           mode: sweep
           sweep-update: 'true'
@@ -96,8 +97,10 @@ jobs:
       # Both inventories are now final. Rendering them requires no additional detection or paid calls.
       - name: Render progress from the completed audit
         env:
+          UPDATED: ${{ steps.sweep.outputs.sweep-updated }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
         run: |
+          test "$UPDATED" = true
           if [[ -f README.md ]]; then
             dry-lint progress --readme README.md --repository "$GITHUB_REPOSITORY" --branch "$DEFAULT_BRANCH"
           fi
