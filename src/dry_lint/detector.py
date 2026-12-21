@@ -361,6 +361,11 @@ class Detector:
         for phase_choices, residual in ((choices, False), (policy.residual_comparers, True)):
             for choice in phase_choices if policy.enabled else []:
                 # Independent indexes cannot displace baseline neighbours or consume their protected budget.
+                comparer = resources.load(choice)
+                # Still construct every plugin. Only query-only indexes can skip an empty change:
+                # other plugins may validate inputs while indexing, even without neighbours to find.
+                if not changed and getattr(comparer, "query_only_index", False) is True:
+                    continue
                 wider = self.settings.model_copy(
                     update={
                         "neighbours": choice.neighbours or policy.depth,
@@ -368,7 +373,6 @@ class Detector:
                         "discovery": policy.model_copy(update={"enabled": False}),
                     }
                 )
-                comparer = resources.load(choice)
                 detector = Detector(
                     self.functions,
                     wider,

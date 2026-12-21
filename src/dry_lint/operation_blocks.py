@@ -232,6 +232,10 @@ class OperationBlocksComparer:
     # comparers keep their existing raw-neighbour caps and first-route ownership.
     discovery_unseen = True
 
+    @property
+    def query_only_index(self) -> bool:
+        return type(self) is OperationBlocksComparer
+
     def __init__(self) -> None:
         self.index([])
 

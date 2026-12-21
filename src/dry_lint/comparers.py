@@ -35,6 +35,8 @@ class TfidfComparer:
         self.small_function_lines, self.max_df = small_function_lines, max_df
         self.functions: list[Function] = []
         self.tfidf = TfidfIndex([], max_df)
+        # A nonnumeric max_df can fail only when indexing a nonempty vocabulary.
+        self.query_only_index = type(self) is TfidfComparer and isinstance(max_df, (float, int))
 
     def index(self, functions: list[Function]) -> None:
         self.functions = functions

@@ -5,13 +5,14 @@ import ast
 import pytest
 
 from dry_lint.comparer_resources import ComparerResources
+from dry_lint.comparers import TfidfComparer
 from dry_lint.detector import Detector
 from dry_lint.extractors import PythonExtractor
 from dry_lint.models import Declaration, LanguageAnalysis
 from dry_lint.operation_blocks import OperationBlocksComparer, _Block, _blocks, statement_regions
 from dry_lint.plugins import load
 from dry_lint.presets import resolve
-from dry_lint.settings import PluginChoice, Settings
+from dry_lint.settings import ExplorationComparer, PluginChoice, Settings
 
 from conftest import Repo, function
 
@@ -29,6 +30,52 @@ def job(path="a.py", name="deliver", body=OPERATION):
 
 def background(count=20):
     return [job(f"noise{i}.py", f"noise{i}", f"    return unique_{i}(argument_{i})\n") for i in range(count)]
+
+
+def test_empty_change_avoids_discovery_indexes_but_still_validates_comparers(monkeypatch):
+    settings = resolve(Settings(preset="balanced"), {})
+    functions = [job(), job("b.py", "copy"), *background()]
+    detector = Detector(functions, settings, load("comparers", settings.comparer), [PythonExtractor()])
+    indexed = []
+    original = ComparerResources.index
+
+    def observe(resources, comparer, owners):
+        indexed.append(comparer.name)
+        original(resources, comparer, owners)
+
+    monkeypatch.setattr(ComparerResources, "index", observe)
+    assert detector.candidates([]) == []
+    assert indexed == []
+    assert detector.candidates(functions[:1])
+    assert indexed == ["tfidf", "operation-blocks"]
+
+    settings.discovery.comparers[-1].use = "unknown-comparer"
+    with pytest.raises(ValueError, match="Unknown comparer"):
+        detector.candidates([])
+
+
+def test_empty_change_preserves_index_validation(monkeypatch):
+    class ValidatingComparer(TfidfComparer):
+        def index(self, functions):
+            raise ValueError("invalid index input")
+
+    comparer = ValidatingComparer()
+    assert not comparer.query_only_index
+    # An unrelated truthy plugin attribute is not an explicit opt-in.
+    monkeypatch.setattr(comparer, "query_only_index", "false")
+    monkeypatch.setattr(ComparerResources, "load", lambda self, choice: comparer)
+    settings = Settings(discovery={"enabled": True})
+    detector = Detector([job()], settings, TfidfComparer(), [PythonExtractor()])
+    with pytest.raises(ValueError, match="invalid index input"):
+        detector.candidates([])
+
+
+def test_empty_change_preserves_invalid_residual_tfidf_options():
+    settings = Settings(discovery={"enabled": True})
+    settings.discovery.residual_comparers = [ExplorationComparer(use="tfidf", max_df="invalid")]
+    detector = Detector([job()], settings, TfidfComparer(), [PythonExtractor()])
+    with pytest.raises(TypeError):
+        detector.candidates([])
 
 
 def fitted(*functions, count=20):
