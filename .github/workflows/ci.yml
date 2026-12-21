@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 0
       - id: release
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
-        uses: gigaverse-app/ci-esta/actions/release-scope@b6e2be60772ed861176301ec9c668dde079f2fa2
+        uses: gigaverse-app/ci-esta/actions/release-scope@v1
         with:
           profile: python-module
           branch: release-please--branches--main--components--dry-lint
@@ -261,7 +261,7 @@ jobs:
         run: uv run --no-config --no-project --python 3.13 python scripts/test_action_install.py
       - name: Verify the release lock
         if: matrix.os == 'ubuntu-latest' && needs.select-tests.outputs.release-only == 'true'
-        uses: gigaverse-app/ci-esta/actions/verify-release-lock@b6e2be60772ed861176301ec9c668dde079f2fa2
+        uses: gigaverse-app/ci-esta/actions/verify-release-lock@v1
         with:
           python-version: "3.13"
           release-please-config: release-please-config.json
@@ -296,7 +296,7 @@ jobs:
     needs: [select-tests, test, counter, viewer, contracts, lint-ci, dogfood, consumer-install]
     runs-on: ubuntu-latest
     steps:
-      - uses: gigaverse-app/ci-esta/actions/validation-gate@b6e2be60772ed861176301ec9c668dde079f2fa2
+      - uses: gigaverse-app/ci-esta/actions/validation-gate@v1
         with:
           needs: ${{ toJSON(needs) }}
           lanes: ${{ needs.select-tests.outputs.lanes || '{}' }}
