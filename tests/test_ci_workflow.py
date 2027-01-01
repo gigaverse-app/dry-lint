@@ -55,11 +55,18 @@ def test_self_check_validates_mode_and_result(output_check: dict, expected_mode:
 def test_only_selector_can_read_workflow_attempts(ci_workflow: dict) -> None:
     jobs = ci_workflow["jobs"]
     assert ci_workflow["permissions"] == {"contents": "read"}
-    assert jobs["select-tests"]["permissions"] == {"contents": "read", "pull-requests": "read", "actions": "read"}
+    assert jobs["select-tests"]["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+        "actions": "read",
+        "checks": "read",
+    }
     for name, job in jobs.items():
         if name != "select-tests":
             permissions = job.get("permissions", ci_workflow["permissions"])
-            assert isinstance(permissions, dict) and permissions.get("actions", "none") == "none"
+            assert isinstance(permissions, dict)
+            assert permissions.get("actions", "none") == "none"
+            assert permissions.get("checks", "none") == "none"
 
 
 def test_release_scope_only_waives_ordinary_suites(ci_workflow: dict) -> None:
@@ -84,7 +91,7 @@ def test_release_scope_only_waives_ordinary_suites(ci_workflow: dict) -> None:
     assert json.loads(policy["lane-jobs"])["consumer-install"] == ["package"]
     installs = jobs["consumer-install"]
     assert "ubuntu-latest" in installs["strategy"]["matrix"]["os"]
-    lock, archives = installs["steps"][-2:]
+    lock, archives, receipt = installs["steps"][-3:]
     assert "/verify-release-lock@" in lock["uses"]
     assert (
         lock["if"]
@@ -92,6 +99,89 @@ def test_release_scope_only_waives_ordinary_suites(ci_workflow: dict) -> None:
         == "matrix.os == 'ubuntu-latest' && needs.select-tests.outputs.release-only == 'true'"
     )
     assert archives["env"]["RELEASE_VERSION"] == "${{ needs.select-tests.outputs.release-version }}"
+    assert receipt["name"] == "${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}"
+
+
+def test_reuse_after_merge_covers_reusable_lanes_and_keeps_dogfood_fresh(ci_workflow: dict) -> None:
+    jobs = ci_workflow["jobs"]
+    selector = jobs["select-tests"]
+    assert selector["outputs"]["lanes"] == "${{ steps.evidence.outputs.admitted-lanes || steps.lanes.outputs.lanes }}"
+    assert selector["outputs"]["receipt"] == "${{ steps.evidence.outputs.receipt || '' }}"
+
+    marker = next(
+        step
+        for step in selector["steps"]
+        if step.get("name")
+        == "PR evidence #${{ github.event.pull_request.number }} head ${{ github.event.pull_request.head.sha }}"
+    )
+    assert marker["if"] == "github.event_name == 'pull_request'"
+    assert marker["run"] == "true"
+
+    evidence = next(step for step in selector["steps"] if step.get("id") == "evidence")
+    assert evidence["uses"] == "gigaverse-app/ci-esta/actions/resolve-lane-evidence@v1"
+    condition = _compact(evidence["if"])
+    assert "steps.release.outputs.release-only != 'true'" in condition
+    assert "!contains(github.event.pull_request.labels.*.name, 'test:full')" in condition
+
+    params = evidence["with"]
+    assert params["planner-job"] == selector["name"]
+    assert params["reuse-after-merge"] == "true"
+    assert params["planned-lanes"] == "${{ steps.lanes.outputs.lanes }}"
+    assert params["lanes"] == "${{ env.REUSE_LANES }}"
+    assert params["lane-keys"] == "${{ env.REUSE_LANE_KEYS }}"
+
+    lanes_map = json.loads(selector["env"]["REUSE_LANES"])
+    lane_keys = json.loads(selector["env"]["REUSE_LANE_KEYS"])
+    assert set(lane_keys) == {"tests", "counter", "viewer", "contracts", "package"}
+    assert "dogfood" not in lane_keys
+    assert "dogfood" not in lanes_map
+    assert set(lanes_map.values()) == {
+        "Test (Python 3.11)",
+        "Test (Python 3.13)",
+        "Test the global counter",
+        "Test the comparison viewer",
+        "Model-based contracts",
+        "Install in consumer repos (ubuntu-latest)",
+        "Install in consumer repos (macos-latest)",
+        "Install in consumer repos (windows-latest)",
+    }
+
+    input_paths = json.loads(params["input-paths"])
+    assert isinstance(input_paths, list) and input_paths
+    assert all(
+        isinstance(path, str)
+        and not any(ch in path for ch in ("*", "?", "\\"))
+        and all(part not in {"", ".", ".."} for part in path.rstrip("/").split("/"))
+        for path in input_paths
+    )
+    assert {
+        ".github",
+        "src",
+        "tests",
+        "contracts",
+        "counter",
+        "viewer",
+        "scripts",
+        "action.yml",
+        "pyproject.toml",
+        "uv.lock",
+        "docs",
+    } <= set(input_paths)
+
+    for job_id in ("test", "counter", "viewer", "contracts", "consumer-install"):
+        final_step = jobs[job_id]["steps"][-1]
+        assert final_step["name"] == "${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}"
+        assert final_step["run"] == "true"
+        assert "if" not in final_step
+        assert "continue-on-error" not in final_step
+    assert jobs["consumer-install"]["steps"][-1]["shell"] == "bash"
+    assert "receipt" not in jobs["dogfood"]["steps"][-1].get("name", "")
+
+
+def test_every_ci_job_sets_timeout_minutes(ci_workflow: dict) -> None:
+    for name, job in ci_workflow["jobs"].items():
+        timeout = job.get("timeout-minutes")
+        assert isinstance(timeout, int) and timeout > 0, f"{name} must set a positive timeout-minutes"
 
 
 @pytest.mark.parametrize(

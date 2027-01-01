@@ -20,19 +20,40 @@ jobs:
   select-tests:
     name: Select tests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      # Verify the live PR, branch tip and whether the bot needed approval before any job ran.
+      # Verify the live PR, branch tip, approval before first run, and completion receipts.
       actions: read
+      checks: read
       contents: read
       pull-requests: read
+    env:
+      # Jobs whose passing first attempts can prove reusable lanes, by exact check-run name.
+      # `dogfood` is intentionally excluded so push runs on main still fold merged PRs into the ledger.
+      REUSE_LANES: >-
+        {"test_311":"Test (Python 3.11)","test_313":"Test (Python 3.13)",
+        "counter":"Test the global counter","viewer":"Test the comparison viewer",
+        "contracts":"Model-based contracts",
+        "pkg_ubuntu":"Install in consumer repos (ubuntu-latest)",
+        "pkg_macos":"Install in consumer repos (macos-latest)",
+        "pkg_windows":"Install in consumer repos (windows-latest)"}
+      REUSE_LANE_KEYS: >-
+        {"tests":["test_311","test_313"],"counter":["counter"],"viewer":["viewer"],
+        "contracts":["contracts"],"package":["pkg_ubuntu","pkg_macos","pkg_windows"]}
     outputs:
-      lanes: ${{ steps.lanes.outputs.lanes }}
+      lanes: ${{ steps.evidence.outputs.admitted-lanes || steps.lanes.outputs.lanes }}
+      receipt: ${{ steps.evidence.outputs.receipt || '' }}
+      reused: ${{ steps.evidence.outputs.reused || '{}' }}
       release-only: ${{ steps.release.outputs.release-only }}
       release-version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # GitHub often omits a run's pull_requests link; this marker proves PR ownership for post-merge reuse.
+      - name: "PR evidence #${{ github.event.pull_request.number }} head ${{ github.event.pull_request.head.sha }}"
+        if: github.event_name == 'pull_request'
+        run: 'true'
       - id: release
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
         uses: gigaverse-app/ci-esta/actions/release-scope@v1
@@ -63,6 +84,32 @@ jobs:
             *) dogfood=$(jq '.dogfood' <<<"$PLANNED") ;;
           esac
           echo "lanes=$(jq -c --argjson dogfood "$dogfood" '.dogfood = $dogfood' <<<"$PLANNED")" >> "$GITHUB_OUTPUT"
+      # Reuse matching passing first-attempt PR receipts on post-merge main pushes and unchanged PR updates.
+      # Release-only PRs, workflow_dispatch, test:full, and dogfood always execute fresh.
+      - id: evidence
+        if: >-
+          ${{ steps.release.outputs.release-only != 'true' &&
+              (fromJSON(steps.lanes.outputs.lanes || '{}').tests ||
+               fromJSON(steps.lanes.outputs.lanes || '{}').counter ||
+               fromJSON(steps.lanes.outputs.lanes || '{}').viewer ||
+               fromJSON(steps.lanes.outputs.lanes || '{}').contracts ||
+               fromJSON(steps.lanes.outputs.lanes || '{}').package) &&
+              (github.event_name == 'pull_request' || github.event_name == 'push') &&
+              !contains(github.event.pull_request.labels.*.name, 'test:full') }}
+        uses: gigaverse-app/ci-esta/actions/resolve-lane-evidence@v1
+        with:
+          planner-job: Select tests
+          lanes: ${{ env.REUSE_LANES }}
+          planned-lanes: ${{ steps.lanes.outputs.lanes }}
+          lane-keys: ${{ env.REUSE_LANE_KEYS }}
+          reuse-after-merge: 'true'
+          input-paths: >-
+            [".dry-lint",".gitattributes",".github",".gitignore",".pre-commit-config.yaml",
+            ".pre-commit-hooks.yaml",".python-version",".release-please-manifest.json",".ruff.toml",
+            "AGENTS.md","CONTRIBUTING.md","LICENSE","README.md","action.yml","conftest.py",
+            "contracts","counter","docs","documentation","examples","pyproject.toml","pytest.ini",
+            "release-please-config.json","ruff.toml","scripts","setup.cfg","src","tests",
+            "uv.lock","viewer"]
 
   test:
     name: Test (Python ${{ matrix.python }})
@@ -71,6 +118,7 @@ jobs:
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
           fromJSON(needs.select-tests.outputs.lanes || '{}').tests) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         python: ["3.11", "3.13"]
@@ -117,6 +165,8 @@ jobs:
           uv run --isolated --no-project --with . python -c
           "from importlib.util import find_spec; from dry_lint.plugins import load;
           from dry_lint.settings import Settings; load('comparers', Settings().comparer).index([]); assert find_spec('dryer') is None"
+      - name: ${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}
+        run: 'true'
 
   counter:
     name: Test the global counter
@@ -125,6 +175,7 @@ jobs:
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
           fromJSON(needs.select-tests.outputs.lanes || '{}').counter) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     defaults:
       run:
         working-directory: counter
@@ -132,6 +183,8 @@ jobs:
       - uses: actions/checkout@v7
       # The counter's rules have no dependencies; Node's own test runner checks them.
       - run: node --test
+      - name: ${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}
+        run: 'true'
 
   viewer:
     name: Test the comparison viewer
@@ -140,9 +193,12 @@ jobs:
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
           fromJSON(needs.select-tests.outputs.lanes || '{}').viewer) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - run: node --test viewer/diff.test.mjs
+      - name: ${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}
+        run: 'true'
 
   contracts:
     name: Model-based contracts
@@ -155,6 +211,7 @@ jobs:
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
           fromJSON(needs.select-tests.outputs.lanes || '{}').contracts) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -173,10 +230,13 @@ jobs:
       # contract block still matches the run. v1 moves with the uv.lock pin's major version.
       - uses: gigaverse-app/pytest-quint-connect/report@v1
         if: ${{ !cancelled() }}
+      - name: ${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}
+        run: 'true'
 
   lint-ci:
     name: Lint the action and workflows
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       # dry-lint ships a composite action: actionlint, action-validator and ShellCheck check it and the workflows.
@@ -213,6 +273,7 @@ jobs:
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
           fromJSON(needs.select-tests.outputs.lanes || '{}').dogfood) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
@@ -251,6 +312,7 @@ jobs:
       ${{ !cancelled() && (needs.select-tests.result != 'success' ||
           fromJSON(needs.select-tests.outputs.lanes || '{}').package) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -291,12 +353,16 @@ jobs:
               raise SystemExit("Default install unexpectedly includes Dryer")
           PYTHON
           done
+      - name: ${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}
+        shell: bash
+        run: 'true'
 
   gate:
     name: Validation gate
     if: ${{ !cancelled() }}
     needs: [select-tests, test, counter, viewer, contracts, lint-ci, dogfood, consumer-install]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: gigaverse-app/ci-esta/actions/validation-gate@v1
         with:
