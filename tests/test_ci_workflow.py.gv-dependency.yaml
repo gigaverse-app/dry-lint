@@ -1,5 +1,6 @@
 dependencies:
   - inputs:
       - "//.github/workflows/ci.yml"
+      - "//pyproject.toml"
     kind: content
-    reason: "Verify CI workflow contracts (self-check output assertion, release-scope, lanes, packaging, and gate waiver)."
+    reason: "Verify CI workflow contracts (self-check output assertion, release-scope, lanes, reuse-after-merge inputs, packaging, and gate waiver)."

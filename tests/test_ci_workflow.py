@@ -4,12 +4,15 @@ import json
 import shlex
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
 
-CI = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+ROOT = Path(__file__).resolve().parents[1]
+CI = ROOT / ".github/workflows/ci.yml"
+PYPROJECT = ROOT / "pyproject.toml"
 
 
 @pytest.fixture
@@ -121,7 +124,10 @@ def test_reuse_after_merge_covers_reusable_lanes_and_keeps_dogfood_fresh(ci_work
     assert evidence["uses"] == "gigaverse-app/ci-esta/actions/resolve-lane-evidence@v1"
     condition = _compact(evidence["if"])
     assert "steps.release.outputs.release-only != 'true'" in condition
+    assert "github.event_name == 'pull_request' || github.event_name == 'push'" in condition
     assert "!contains(github.event.pull_request.labels.*.name, 'test:full')" in condition
+    for lane in ("tests", "counter", "viewer", "contracts", "package"):
+        assert f"fromJSON(steps.lanes.outputs.lanes || '{{}}').{lane}" in condition
 
     params = evidence["with"]
     assert params["planner-job"] == selector["name"]
@@ -133,6 +139,9 @@ def test_reuse_after_merge_covers_reusable_lanes_and_keeps_dogfood_fresh(ci_work
     lanes_map = json.loads(selector["env"]["REUSE_LANES"])
     lane_keys = json.loads(selector["env"]["REUSE_LANE_KEYS"])
     assert set(lane_keys) == {"tests", "counter", "viewer", "contracts", "package"}
+    referenced_keys = [key for keys in lane_keys.values() for key in keys]
+    assert len(referenced_keys) == len(set(referenced_keys))
+    assert set(referenced_keys) == set(lanes_map)
     assert "dogfood" not in lane_keys
     assert "dogfood" not in lanes_map
     assert set(lanes_map.values()) == {
@@ -154,6 +163,10 @@ def test_reuse_after_merge_covers_reusable_lanes_and_keeps_dogfood_fresh(ci_work
         and all(part not in {"", ".", ".."} for part in path.rstrip("/").split("/"))
         for path in input_paths
     )
+    sdist_includes = set(
+        tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]
+    )
+    assert sdist_includes <= set(input_paths)
     assert {
         ".github",
         "src",

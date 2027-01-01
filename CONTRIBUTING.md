@@ -43,8 +43,12 @@ Windows. The ordinary pytest suite stays offline.
   holds the one rule the graphs cannot see: `dogfood` judges every changed source file. Lockfiles and
   `pyproject.toml` normally run every lane. Use `test:full` for full validation. A `test:*` label, a stale base,
   an API error or a rerun after jobs already ran disables the release shortcut.
-- **Release checks.** Only `select-tests` gets `actions: read` to verify an approval before the first job ran.
-  GitHub can number that first execution as attempt 2. We opt in with `allow-approved-first-run` so CI-esta
+- **Release checks and post-merge reuse.** Only `select-tests` gets `actions: read` and `checks: read`, both to verify
+  an approval before the first job ran and to reuse matching passing first-attempt PR receipts after merge via
+  `resolve-lane-evidence@v1`. Reusable lanes (`tests`, `counter`, `viewer`, `contracts`, `package`) record completion
+  receipts after all checks succeed; `dogfood` stays uncached on `push` so `main` still folds merged PRs into the ledger,
+  and `release-only`, `workflow_dispatch`, and `test:full` runs execute fresh.
+  GitHub can number an approved bot run's first execution as attempt 2. We opt in with `allow-approved-first-run` so CI-esta
   can verify that attempt 1 required approval for the GitHub Actions bot and started zero jobs.
   If CI-esta lacks this input or cannot verify the approval, attempt 2 follows normal CI.
   On the first execution CI-esta verifies that the project, lock, manifest and module versions advance
