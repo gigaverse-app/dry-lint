@@ -119,10 +119,15 @@ jobs:
           fromJSON(needs.select-tests.outputs.lanes || '{}').tests) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # Read the previous failed run's JUnit artifacts so resolve-previous-failures can re-check them first.
+      actions: read
     strategy:
       matrix:
         python: ["3.11", "3.13"]
     steps:
+      - uses: gigaverse-app/ci-esta/actions/measure-runner-cpu@v1
       - uses: actions/checkout@v7
       # CI-esta's uv setup; it always runs `uv sync --locked`. Restoring the whole environment measured slower
       # than installing this small one (5-6 s against 4-5 s), so only uv's package cache is kept.
@@ -156,9 +161,42 @@ jobs:
       - run: uv run --no-sync ruff format --check .
       - name: Fetch the pinned Lean grammar for offline extractor tests
         run: uv run --no-sync python -c "from tree_sitter_language_pack import download; download(['lean'])"
-      - run: uv run --no-sync pytest -q --cov --cov-report=term-missing --cov-fail-under=100
+      - id: prev-failures
+        uses: gigaverse-app/ci-esta/actions/resolve-previous-failures@v1
+        with:
+          artifact-pattern: pytest-results-*
+          junit-pattern: "**/junit-*.xml"
+          test-files: pytest
+          output: ${{ runner.temp }}/previous-failures.txt
+      - name: Run previous failures first
+        if: steps.prev-failures.outputs.has-failures == 'true'
         env:
           DRY_LINT_TEST_MINILM_DIR: ${{ runner.temp }}/minilm
+          FAILURES_FILE: ${{ steps.prev-failures.outputs.failures-file }}
+          JUNIT_XML: ${{ runner.temp }}/junit-py${{ matrix.python }}.xml
+        run: |
+          failed_files=()
+          while IFS= read -r path; do
+            if [ -n "$path" ]; then
+              failed_files+=("$path")
+            fi
+          done < "$FAILURES_FILE"
+          if [ "${#failed_files[@]}" -gt 0 ]; then
+            uv run --no-sync pytest -q --no-cov --junitxml="$JUNIT_XML" -- "${failed_files[@]}"
+          fi
+      - run: >-
+          uv run --no-sync pytest -q --cov --cov-report=term-missing --cov-fail-under=100
+          --junitxml=${{ runner.temp }}/junit-py${{ matrix.python }}.xml
+        env:
+          DRY_LINT_TEST_MINILM_DIR: ${{ runner.temp }}/minilm
+      - name: Upload JUnit test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-results-py${{ matrix.python }}
+          path: ${{ runner.temp }}/junit-py${{ matrix.python }}.xml
+          retention-days: 7
+          if-no-files-found: ignore
       - run: uv build
       - name: Default install stays lightweight
         run: >-
@@ -213,6 +251,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: gigaverse-app/ci-esta/actions/measure-runner-cpu@v1
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       # pytest-quint-connect installs its pinned Quint with npm on first use.
@@ -252,6 +291,7 @@ jobs:
             .github/workflows/counter.yml
             .github/workflows/viewer.yml
             .github/workflows/audit.yml
+            .github/workflows/weekly-checkpoint.yml
             examples/dry-lint.yml
             examples/dry-lint-judge.yml
             examples/dry-lint-audit.yml

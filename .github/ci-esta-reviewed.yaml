@@ -1,0 +1,8 @@
+reviewed:
+  - suggestion: python-selection
+    evidence: .github/workflows/dryer.yml
+    reason: >-
+      dry-lint enforces --cov-fail-under=100, which requires full-suite execution whenever the tests lane runs in
+      ci.yml (where plan-work and resolve-lane-evidence already skip the entire lane on docs, counter, and viewer
+      changes); dryer.yml is already path-filtered and runs only the three comparer test files with
+      --cov-fail-under=100 over dry_lint/dryer.py.
