@@ -1,5 +1,7 @@
-"""Verify CI workflow contracts: self-check output validation, release-scope, failed-first, CPU telemetry, checkpointing, and timeouts."""
+"""Verify CI workflow contracts: self-check output validation, release-scope, failed-first, CPU telemetry, checkpointing, per-lane evidence inputs, and timeouts."""
 
+import fnmatch
+import hashlib
 import json
 import shlex
 import shutil
@@ -13,6 +15,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS_DIR = ROOT / ".github/workflows"
 CI = WORKFLOWS_DIR / "ci.yml"
+CI_LANES = ROOT / ".github/ci-lanes.json"
 WEEKLY_CHECKPOINT = WORKFLOWS_DIR / "weekly-checkpoint.yml"
 DRYER = WORKFLOWS_DIR / "dryer.yml"
 REVIEWED = ROOT / ".github/ci-esta-reviewed.yaml"
@@ -194,14 +197,49 @@ def test_release_scope_only_waives_ordinary_suites(ci_workflow: dict) -> None:
         == "matrix.os == 'ubuntu-latest' && needs.select-tests.outputs.release-only == 'true'"
     )
     assert archives["env"]["RELEASE_VERSION"] == "${{ needs.select-tests.outputs.release-version }}"
-    assert receipt["name"] == "${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}"
+    assert (
+        receipt["name"]
+        == "${{ fromJSON(needs.select-tests.outputs.receipts || '{}')[matrix.lane] || 'Uncached validation completed' }}"
+    )
+
+
+def _glob_forms(pattern: str) -> tuple[str, ...]:
+    forms = {pattern}
+    pending = [pattern]
+    while pending:
+        current = pending.pop()
+        candidates = [current[3:]] if current.startswith("**/") else []
+        start = current.find("/**/")
+        while start != -1:
+            candidates.append(current[:start] + current[start + 3 :])
+            start = current.find("/**/", start + 1)
+        for candidate in candidates:
+            if candidate not in forms:
+                forms.add(candidate)
+                pending.append(candidate)
+    return tuple(sorted(forms))
+
+
+def _pattern_matches(path: str, pattern: str) -> bool:
+    if not any(ch in "*?[" for ch in pattern):
+        return path == pattern or path.startswith(f"{pattern}/")
+    return any(fnmatch.fnmatchcase(path, form) for form in _glob_forms(pattern))
+
+
+def _lane_identity(tree: dict[str, str], patterns: tuple[str, ...]) -> str:
+    sorted_patterns = tuple(sorted(set(patterns)))
+    matched = [(path, tree[path]) for path in sorted(tree) if any(_pattern_matches(path, p) for p in sorted_patterns)]
+    assert matched, f"patterns matched no files: {sorted_patterns}"
+    lines = [*(f"pattern\0{p}" for p in sorted_patterns), *(f"entry\0{p}\0100644\0{sha}" for p, sha in matched)]
+    digest = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+    return f"lane-inventory-v1 {digest}"
 
 
 def test_reuse_after_merge_covers_reusable_lanes_and_keeps_dogfood_fresh(ci_workflow: dict) -> None:
     jobs = ci_workflow["jobs"]
     selector = jobs["select-tests"]
     assert selector["outputs"]["lanes"] == "${{ steps.evidence.outputs.admitted-lanes || steps.lanes.outputs.lanes }}"
-    assert selector["outputs"]["receipt"] == "${{ steps.evidence.outputs.receipt || '' }}"
+    assert selector["outputs"]["receipts"] == "${{ steps.evidence.outputs.receipts || '{}' }}"
 
     marker = next(
         step
@@ -227,6 +265,8 @@ def test_reuse_after_merge_covers_reusable_lanes_and_keeps_dogfood_fresh(ci_work
     assert params["planned-lanes"] == "${{ steps.lanes.outputs.lanes }}"
     assert params["lanes"] == "${{ env.REUSE_LANES }}"
     assert params["lane-keys"] == "${{ env.REUSE_LANE_KEYS }}"
+    assert params["lanes-config"] == ".github/ci-lanes.json"
+    assert "input-paths" not in params
 
     lanes_map = json.loads(selector["env"]["REUSE_LANES"])
     lane_keys = json.loads(selector["env"]["REUSE_LANE_KEYS"])
@@ -247,40 +287,157 @@ def test_reuse_after_merge_covers_reusable_lanes_and_keeps_dogfood_fresh(ci_work
         "Install in consumer repos (windows-latest)",
     }
 
-    input_paths = json.loads(params["input-paths"])
-    assert isinstance(input_paths, list) and input_paths
-    assert all(
-        isinstance(path, str)
-        and not any(ch in path for ch in ("*", "?", "\\"))
-        and all(part not in {"", ".", ".."} for part in path.rstrip("/").split("/"))
-        for path in input_paths
-    )
+    # Every reusable lane key in resolve-lane-evidence must have an explicit closed entry in .github/ci-lanes.json.
+    ci_lanes = json.loads(CI_LANES.read_text(encoding="utf-8"))
+    assert "rules" not in ci_lanes and "extends" not in ci_lanes
+    global_inputs = ci_lanes["global_inputs"]
+    assert isinstance(global_inputs, list) and global_inputs
+    assert {".github/workflows/ci.yml", ".github/ci-lanes.json"} <= set(global_inputs)
+    configured_lanes = ci_lanes["lanes"]
+    assert set(configured_lanes) == set(lanes_map)
+    for key, entry in configured_lanes.items():
+        assert isinstance(entry, dict)
+        assert "roots" not in entry and "unaffected_by" not in entry
+        inputs = entry["inputs"]
+        assert isinstance(inputs, list) and inputs, f"lane '{key}' must declare non-empty inputs"
+        for pattern in (*global_inputs, *inputs):
+            assert isinstance(pattern, str) and pattern == pattern.strip() and pattern
+            assert not pattern.startswith(("/", "!")) and "\\" not in pattern and "\0" not in pattern
+            assert all(part not in {"", ".", ".."} for part in pattern.rstrip("/").split("/"))
+
+    # Soundness invariants: sdist includes remain covered by the test lane (which runs `uv build`),
+    # and README.md remains covered by contracts (quint-connect report) and package (wheel metadata).
     sdist_includes = set(
         tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]
     )
-    assert sdist_includes <= set(input_paths)
-    assert {
-        ".github",
-        "src",
-        "tests",
-        "contracts",
-        "counter",
-        "viewer",
-        "scripts",
-        "action.yml",
-        "pyproject.toml",
-        "uv.lock",
-        "docs",
-    } <= set(input_paths)
+    for key in ("test_311", "test_313"):
+        assert sdist_includes <= set(configured_lanes[key]["inputs"])
+        assert {"**/*.py", "**/*.pyi", ".github/workflows/*.yml", ".github/ci-esta-reviewed.yaml"} <= set(
+            configured_lanes[key]["inputs"]
+        )
+    assert {"contracts", "src", "README.md", "pyproject.toml", "uv.lock"} <= set(
+        configured_lanes["contracts"]["inputs"]
+    )
+    for key in ("pkg_ubuntu", "pkg_macos", "pkg_windows"):
+        assert {
+            "src",
+            "action.yml",
+            "scripts/install-action.sh",
+            "scripts/test_action_install.py",
+            "README.md",
+            "LICENSE",
+            "pyproject.toml",
+            "uv.lock",
+        } <= set(configured_lanes[key]["inputs"])
 
-    for job_id in ("test", "counter", "viewer", "contracts", "consumer-install"):
+    # Every reusable job's final receipt step must bind its exact per-lane receipt key.
+    expected_single_receipts = {
+        "counter": "counter",
+        "viewer": "viewer",
+        "contracts": "contracts",
+    }
+    for job_id, lane_key in expected_single_receipts.items():
         final_step = jobs[job_id]["steps"][-1]
-        assert final_step["name"] == "${{ needs.select-tests.outputs.receipt || 'Uncached validation completed' }}"
+        assert final_step["name"] == (
+            f"${{{{ fromJSON(needs.select-tests.outputs.receipts || '{{}}').{lane_key} "
+            "|| 'Uncached validation completed' }}"
+        )
+        assert final_step["run"] == "true"
+        assert "if" not in final_step
+        assert "continue-on-error" not in final_step
+
+    for job_id, axis, expected_pairs in (
+        ("test", "python", {"3.11": "test_311", "3.13": "test_313"}),
+        (
+            "consumer-install",
+            "os",
+            {"ubuntu-latest": "pkg_ubuntu", "macos-latest": "pkg_macos", "windows-latest": "pkg_windows"},
+        ),
+    ):
+        matrix = jobs[job_id]["strategy"]["matrix"]
+        assert set(matrix[axis]) == set(expected_pairs)
+        included = {entry[axis]: entry["lane"] for entry in matrix["include"]}
+        assert included == expected_pairs
+        assert all(lane_key in lanes_map for lane_key in included.values())
+        final_step = jobs[job_id]["steps"][-1]
+        assert final_step["name"] == (
+            "${{ fromJSON(needs.select-tests.outputs.receipts || '{}')[matrix.lane] "
+            "|| 'Uncached validation completed' }}"
+        )
         assert final_step["run"] == "true"
         assert "if" not in final_step
         assert "continue-on-error" not in final_step
     assert jobs["consumer-install"]["steps"][-1]["shell"] == "bash"
     assert "receipt" not in jobs["dogfood"]["steps"][-1].get("name", "")
+
+
+@pytest.mark.parametrize(
+    ("edited_path", "expected_changed_lanes"),
+    [
+        ("viewer/diff.mjs", {"viewer"}),
+        ("counter/src/tally.js", {"counter"}),
+        ("contracts/campaign/campaign.qnt", {"contracts"}),
+        ("contracts/campaign/conftest.py", {"contracts", "test_311", "test_313"}),
+        ("tests/test_cli.py", {"test_311", "test_313"}),
+        ("docs/ci.md", {"test_311", "test_313"}),
+        ("documentation/index.md", set()),
+        ("documentation/check_site.py", {"test_311", "test_313"}),
+        ("README.md", {"test_311", "test_313", "contracts", "pkg_ubuntu", "pkg_macos", "pkg_windows"}),
+        ("scripts/test_action_install.py", {"test_311", "test_313", "pkg_ubuntu", "pkg_macos", "pkg_windows"}),
+        (
+            ".github/workflows/ci.yml",
+            {"test_311", "test_313", "counter", "viewer", "contracts", "pkg_ubuntu", "pkg_macos", "pkg_windows"},
+        ),
+    ],
+)
+def test_per_lane_evidence_hashes_isolate_unrelated_lanes(edited_path: str, expected_changed_lanes: set[str]) -> None:
+    ci_lanes = json.loads(CI_LANES.read_text(encoding="utf-8"))
+    global_inputs = tuple(ci_lanes["global_inputs"])
+    lanes = ci_lanes["lanes"]
+
+    sample_paths = [
+        ".github/workflows/ci.yml",
+        ".github/workflows/docs.yml",
+        ".github/ci-lanes.json",
+        ".github/ci-esta-reviewed.yaml",
+        ".dry-lint/config.toml",
+        ".gitignore",
+        ".pre-commit-hooks.yaml",
+        ".release-please-manifest.json",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "LICENSE",
+        "README.md",
+        "action.yml",
+        "pyproject.toml",
+        "release-please-config.json",
+        "uv.lock",
+        "src/dry_lint/cli.py",
+        "tests/test_cli.py",
+        "scripts/install-action.sh",
+        "scripts/test_action_install.py",
+        "examples/gold.toml",
+        "docs/ci.md",
+        "documentation/index.md",
+        "documentation/check_site.py",
+        "contracts/quint.ini",
+        "contracts/campaign/campaign.qnt",
+        "contracts/campaign/conftest.py",
+        "counter/package.json",
+        "counter/src/tally.js",
+        "viewer/diff.mjs",
+    ]
+    for path in sample_paths:
+        assert (ROOT / path).is_file(), f"sample fixture path missing from repository: {path}"
+
+    base_tree = {path: f"{idx:040x}" for idx, path in enumerate(sample_paths, start=1)}
+    mutated_tree = {**base_tree, edited_path: "f" * 40}
+
+    before = {key: _lane_identity(base_tree, (*global_inputs, *entry["inputs"])) for key, entry in lanes.items()}
+    after = {key: _lane_identity(mutated_tree, (*global_inputs, *entry["inputs"])) for key, entry in lanes.items()}
+
+    changed = {key for key in lanes if before[key] != after[key]}
+    assert changed == expected_changed_lanes
 
 
 def test_every_workflow_job_sets_timeout_minutes() -> None:

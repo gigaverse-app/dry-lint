@@ -1,0 +1,128 @@
+{
+  "global_inputs": [
+    ".gitattributes",
+    ".github/ci-lanes.json",
+    ".github/workflows/ci.yml"
+  ],
+  "lanes": {
+    "test_311": {
+      "inputs": [
+        "**/*.py",
+        "**/*.pyi",
+        ".dry-lint",
+        ".github/ci-esta-reviewed.yaml",
+        ".github/workflows/*.yml",
+        ".gitignore",
+        ".pre-commit-hooks.yaml",
+        ".python-version",
+        ".release-please-manifest.json",
+        ".ruff.toml",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "LICENSE",
+        "README.md",
+        "action.yml",
+        "conftest.py",
+        "docs",
+        "examples",
+        "pyproject.toml",
+        "pytest.ini",
+        "release-please-config.json",
+        "ruff.toml",
+        "scripts",
+        "setup.cfg",
+        "src",
+        "tests",
+        "uv.lock"
+      ]
+    },
+    "test_313": {
+      "inputs": [
+        "**/*.py",
+        "**/*.pyi",
+        ".dry-lint",
+        ".github/ci-esta-reviewed.yaml",
+        ".github/workflows/*.yml",
+        ".gitignore",
+        ".pre-commit-hooks.yaml",
+        ".python-version",
+        ".release-please-manifest.json",
+        ".ruff.toml",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "LICENSE",
+        "README.md",
+        "action.yml",
+        "conftest.py",
+        "docs",
+        "examples",
+        "pyproject.toml",
+        "pytest.ini",
+        "release-please-config.json",
+        "ruff.toml",
+        "scripts",
+        "setup.cfg",
+        "src",
+        "tests",
+        "uv.lock"
+      ]
+    },
+    "counter": {
+      "inputs": [
+        "counter"
+      ]
+    },
+    "viewer": {
+      "inputs": [
+        "viewer"
+      ]
+    },
+    "contracts": {
+      "inputs": [
+        ".python-version",
+        "LICENSE",
+        "README.md",
+        "contracts",
+        "pyproject.toml",
+        "src",
+        "uv.lock"
+      ]
+    },
+    "pkg_ubuntu": {
+      "inputs": [
+        "LICENSE",
+        "README.md",
+        "action.yml",
+        "pyproject.toml",
+        "scripts/install-action.sh",
+        "scripts/test_action_install.py",
+        "src",
+        "uv.lock"
+      ]
+    },
+    "pkg_macos": {
+      "inputs": [
+        "LICENSE",
+        "README.md",
+        "action.yml",
+        "pyproject.toml",
+        "scripts/install-action.sh",
+        "scripts/test_action_install.py",
+        "src",
+        "uv.lock"
+      ]
+    },
+    "pkg_windows": {
+      "inputs": [
+        "LICENSE",
+        "README.md",
+        "action.yml",
+        "pyproject.toml",
+        "scripts/install-action.sh",
+        "scripts/test_action_install.py",
+        "src",
+        "uv.lock"
+      ]
+    }
+  }
+}
