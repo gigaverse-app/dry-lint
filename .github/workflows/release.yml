@@ -22,6 +22,7 @@ jobs:
   release-please:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
@@ -59,6 +60,7 @@ jobs:
       !cancelled() && (needs.release-please.outputs.release_created == 'true' ||
       (github.event_name == 'workflow_dispatch' && needs.release-please.result == 'skipped'))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -97,6 +99,7 @@ jobs:
     # so publish was skipped too and a tag missing from PyPI could never be republished.
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: pypi
       url: https://pypi.org/project/dry-lint/

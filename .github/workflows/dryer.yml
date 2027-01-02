@@ -5,7 +5,7 @@
 name: Dryer
 on:
   pull_request:
-    paths: &inputs
+    paths:
       - "src/**"
       - "tests/**"
       - "scripts/**/*.py"
@@ -15,7 +15,14 @@ on:
       - ".github/workflows/dryer.yml"
   push:
     branches: [main]
-    paths: *inputs
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "scripts/**/*.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
+      - ".github/workflows/dryer.yml"
   workflow_dispatch:
 
 permissions:
@@ -26,9 +33,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    name: Check reusable Dryer evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      lanes: ${{ steps.evidence.outputs.admitted-lanes || '{"dryer":true}' }}
+      receipt: ${{ steps.evidence.outputs.receipt || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # GitHub often omits a run's pull_requests link; this marker proves PR ownership for post-merge reuse.
+      - name: "PR evidence #${{ github.event.pull_request.number }} head ${{ github.event.pull_request.head.sha }}"
+        if: github.event_name == 'pull_request'
+        run: 'true'
+      - id: evidence
+        if: >-
+          ${{ (github.event_name == 'pull_request' || github.event_name == 'push') &&
+              !contains(github.event.pull_request.labels.*.name, 'test:full') }}
+        uses: gigaverse-app/ci-esta/actions/resolve-lane-evidence@v1
+        with:
+          planner-job: Check reusable Dryer evidence
+          lanes: '{"dryer":"Optional Dryer comparer"}'
+          planned-lanes: '{"dryer":true}'
+          lane-keys: '{"dryer":["dryer"]}'
+          reuse-after-merge: 'true'
+          input-paths: >-
+            [".github/workflows/dryer.yml",".python-version","pyproject.toml","scripts","src","tests","uv.lock"]
+
   dryer:
     name: Optional Dryer comparer
+    needs: select
+    if: >-
+      ${{ !cancelled() && (needs.select.result != 'success' ||
+          fromJSON(needs.select.outputs.lanes || '{}').dryer) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: gigaverse-app/ci-esta/actions/setup-cached-uv@v1
@@ -57,4 +103,6 @@ jobs:
           uv run --no-sync python -c "import dryer"
           uv run --no-sync pytest -q tests/test_sources.py tests/test_channel_trial.py tests/test_plugins.py --cov \
             --cov-config "$RUNNER_TEMP/dryer.coveragerc" --cov-report=term-missing --cov-fail-under=100
+      - name: ${{ needs.select.outputs.receipt || 'Uncached validation completed' }}
+        run: 'true'
 

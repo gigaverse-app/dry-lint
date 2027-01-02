@@ -1,4 +1,4 @@
-"""Verify CI workflow contracts: self-check output validation, release-scope wiring, lane routing, and gate waiver."""
+"""Verify CI workflow contracts: self-check output validation, release-scope, failed-first, CPU telemetry, checkpointing, and timeouts."""
 
 import json
 import shlex
@@ -11,7 +11,11 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-CI = ROOT / ".github/workflows/ci.yml"
+WORKFLOWS_DIR = ROOT / ".github/workflows"
+CI = WORKFLOWS_DIR / "ci.yml"
+WEEKLY_CHECKPOINT = WORKFLOWS_DIR / "weekly-checkpoint.yml"
+DRYER = WORKFLOWS_DIR / "dryer.yml"
+REVIEWED = ROOT / ".github/ci-esta-reviewed.yaml"
 PYPROJECT = ROOT / "pyproject.toml"
 
 
@@ -55,7 +59,7 @@ def test_self_check_validates_mode_and_result(output_check: dict, expected_mode:
     assert (result.returncode == 0) == (mode == expected_mode and code in {"0", "1"}), result.stdout + result.stderr
 
 
-def test_only_selector_can_read_workflow_attempts(ci_workflow: dict) -> None:
+def test_only_selector_and_failed_first_can_read_workflow_attempts(ci_workflow: dict) -> None:
     jobs = ci_workflow["jobs"]
     assert ci_workflow["permissions"] == {"contents": "read"}
     assert jobs["select-tests"]["permissions"] == {
@@ -64,12 +68,100 @@ def test_only_selector_can_read_workflow_attempts(ci_workflow: dict) -> None:
         "actions": "read",
         "checks": "read",
     }
+    assert jobs["test"]["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+    }
     for name, job in jobs.items():
-        if name != "select-tests":
-            permissions = job.get("permissions", ci_workflow["permissions"])
-            assert isinstance(permissions, dict)
-            assert permissions.get("actions", "none") == "none"
-            assert permissions.get("checks", "none") == "none"
+        if name in {"select-tests", "test"}:
+            continue
+        permissions = job.get("permissions", ci_workflow["permissions"])
+        assert isinstance(permissions, dict)
+        assert permissions.get("actions", "none") == "none"
+        assert permissions.get("checks", "none") == "none"
+
+
+def test_failed_first_and_runner_cpu_are_wired_in_ci(ci_workflow: dict) -> None:
+    jobs = ci_workflow["jobs"]
+    for job_id in ("test", "contracts"):
+        assert jobs[job_id]["steps"][0]["uses"] == "gigaverse-app/ci-esta/actions/measure-runner-cpu@v1"
+
+    test_steps = jobs["test"]["steps"]
+    resolver_idx, resolver = next((i, s) for i, s in enumerate(test_steps) if s.get("id") == "prev-failures")
+    assert resolver["uses"] == "gigaverse-app/ci-esta/actions/resolve-previous-failures@v1"
+    assert resolver["with"] == {
+        "artifact-pattern": "pytest-results-*",
+        "junit-pattern": "**/junit-*.xml",
+        "test-files": "pytest",
+        "output": "${{ runner.temp }}/previous-failures.txt",
+    }
+
+    canary_idx, canary = next(
+        (i, s) for i, s in enumerate(test_steps) if s.get("name") == "Run previous failures first"
+    )
+    assert canary_idx == resolver_idx + 1
+    assert canary["if"] == "steps.prev-failures.outputs.has-failures == 'true'"
+    assert canary["env"] == {
+        "DRY_LINT_TEST_MINILM_DIR": "${{ runner.temp }}/minilm",
+        "FAILURES_FILE": "${{ steps.prev-failures.outputs.failures-file }}",
+        "JUNIT_XML": "${{ runner.temp }}/junit-py${{ matrix.python }}.xml",
+    }
+
+    # Exercise the canary bash step with a portable Bash `uv` function stub to verify blank-line handling,
+    # argument forwarding, exit-code 5 (no tests collected) fallthrough, and real failure propagation.
+    for fake_exit, expected_rc in ((0, 0), (5, 0), (1, 1)):
+        script = (
+            "FAILURES_FILE=$(mktemp)\n"
+            "CAPTURE_FILE=$(mktemp)\n"
+            'trap \'rm -f "$FAILURES_FILE" "$CAPTURE_FILE"\' EXIT\n'
+            'printf "tests/test_alpha.py\\n\\ntests/test_beta.py\\n" > "$FAILURES_FILE"\n'
+            "JUNIT_XML=/tmp/junit-py3.13.xml\n"
+            f'uv() {{ printf "%s\\n" "$@" > "$CAPTURE_FILE"; return {fake_exit}; }}\n'
+            "rc=0\n"
+            "(\n" + canary["run"] + "\n) || rc=$?\n"
+            'cat "$CAPTURE_FILE"\n'
+            'exit "$rc"\n'
+        )
+        result = subprocess.run(
+            [shutil.which("bash") or "bash", "-e"],
+            input=script.encode("utf-8"),
+            capture_output=True,
+        )
+        assert result.returncode == expected_rc, result.stdout + result.stderr
+        assert result.stdout.decode("utf-8").splitlines() == [
+            "run",
+            "--no-sync",
+            "pytest",
+            "-q",
+            "--no-cov",
+            "--junitxml=/tmp/junit-py3.13.xml",
+            "--",
+            "tests/test_alpha.py",
+            "tests/test_beta.py",
+        ]
+
+    full_idx, full_pytest = next(
+        (i, s) for i, s in enumerate(test_steps) if "--cov-fail-under=100" in str(s.get("run", ""))
+    )
+    assert full_idx == canary_idx + 1
+    assert full_pytest["env"] == {
+        "DRY_LINT_TEST_MINILM_DIR": "${{ runner.temp }}/minilm",
+        "JUNIT_XML": "${{ runner.temp }}/junit-py${{ matrix.python }}.xml",
+    }
+    assert 'rm -f "$JUNIT_XML"' in full_pytest["run"]
+    assert '--junitxml="$JUNIT_XML"' in full_pytest["run"]
+
+    upload_idx, upload = next((i, s) for i, s in enumerate(test_steps) if s.get("name") == "Upload JUnit test results")
+    assert full_idx < upload_idx < len(test_steps) - 1
+    assert upload["if"] == "always()"
+    assert upload["continue-on-error"] is True
+    assert upload["uses"] == "actions/upload-artifact@v7"
+    assert upload["with"] == {
+        "name": "pytest-results-py${{ matrix.python }}",
+        "path": "${{ runner.temp }}/junit-py${{ matrix.python }}.xml",
+        "retention-days": 7,
+        "if-no-files-found": "ignore",
+    }
 
 
 def test_release_scope_only_waives_ordinary_suites(ci_workflow: dict) -> None:
@@ -191,10 +283,45 @@ def test_reuse_after_merge_covers_reusable_lanes_and_keeps_dogfood_fresh(ci_work
     assert "receipt" not in jobs["dogfood"]["steps"][-1].get("name", "")
 
 
-def test_every_ci_job_sets_timeout_minutes(ci_workflow: dict) -> None:
-    for name, job in ci_workflow["jobs"].items():
-        timeout = job.get("timeout-minutes")
-        assert isinstance(timeout, int) and timeout > 0, f"{name} must set a positive timeout-minutes"
+def test_every_workflow_job_sets_timeout_minutes() -> None:
+    for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in workflow["jobs"].items():
+            if "uses" in job and "steps" not in job:
+                continue
+            timeout = job.get("timeout-minutes")
+            assert isinstance(timeout, int) and timeout > 0, f"{path.name}:{name} must set a positive timeout-minutes"
+
+
+def test_weekly_checkpoint_dryer_reuse_and_reviewed_decisions(ci_workflow: dict) -> None:
+    checkpoint = yaml.safe_load(WEEKLY_CHECKPOINT.read_text(encoding="utf-8"))
+    triggers = checkpoint.get("on", checkpoint.get(True))
+    assert "schedule" in triggers and "workflow_dispatch" in triggers
+    assert checkpoint["permissions"] == {"contents": "read", "actions": "write"}
+    dispatch_step = checkpoint["jobs"]["dispatch"]["steps"][0]
+    assert dispatch_step["uses"] == "gigaverse-app/ci-esta/actions/weekly-checkpoint@v1"
+    assert json.loads(dispatch_step["with"]["workflows"]) == ["ci.yml"]
+
+    lint_step = next(
+        s for s in ci_workflow["jobs"]["lint-ci"]["steps"] if s.get("uses", "").startswith("gigaverse-app/ci-esta/")
+    )
+    assert ".github/workflows/weekly-checkpoint.yml" in lint_step["with"]["workflow-files"].splitlines()
+
+    dryer = yaml.safe_load(DRYER.read_text(encoding="utf-8"))
+    dryer_triggers = dryer.get("on", dryer.get(True))
+    assert dryer_triggers["pull_request"]["paths"] == dryer_triggers["push"]["paths"]
+    dryer_evidence = next(s for s in dryer["jobs"]["select"]["steps"] if s.get("id") == "evidence")
+    assert dryer_evidence["uses"] == "gigaverse-app/ci-esta/actions/resolve-lane-evidence@v1"
+    assert dryer_evidence["with"]["reuse-after-merge"] == "true"
+    assert (
+        dryer["jobs"]["dryer"]["steps"][-1]["name"]
+        == "${{ needs.select.outputs.receipt || 'Uncached validation completed' }}"
+    )
+
+    reviewed = yaml.safe_load(REVIEWED.read_text(encoding="utf-8"))["reviewed"]
+    python_selection = next(item for item in reviewed if item["suggestion"] == "python-selection")
+    assert python_selection["evidence"] == ".github/workflows/dryer.yml"
+    assert "--cov-fail-under=100" in python_selection["reason"]
 
 
 @pytest.mark.parametrize(

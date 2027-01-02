@@ -37,6 +37,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     concurrency:
       group: dry-lint-audit-${{ github.repository }}
       cancel-in-progress: false

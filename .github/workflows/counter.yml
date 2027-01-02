@@ -18,6 +18,7 @@ jobs:
   deploy:
     name: Test and deploy the counter
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: counter
     defaults:
       run:
@@ -44,4 +45,5 @@ jobs:
         run: |
           counter=https://dry-lint-counter.gigaverse-oss.workers.dev
           curl -fsS "$counter/v1/totals?deployed=$GITHUB_SHA" | node -e 'JSON.parse(require("fs").readFileSync(0)).pulls >= 0 || process.exit(1)'
-          curl -fsS -o /dev/null -w '%{content_type}\n' "$counter/v1/sign.svg?deployed=$GITHUB_SHA" | grep -q '^image/svg+xml'
+          content_type=$(curl -fsS -o /dev/null -w '%{content_type}\n' "$counter/v1/sign.svg?deployed=$GITHUB_SHA")
+          grep -q '^image/svg+xml' <<< "$content_type"
