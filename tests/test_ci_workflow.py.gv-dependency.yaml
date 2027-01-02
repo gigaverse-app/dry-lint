@@ -2,6 +2,7 @@ dependencies:
   - inputs:
       - "//.github/workflows/*.yml"
       - "//.github/ci-esta-reviewed.yaml"
+      - "//.github/ci-lanes.json"
       - "//pyproject.toml"
     kind: content
-    reason: "Verify CI workflow contracts (self-check output assertion, release-scope, failed-first, CPU telemetry, weekly checkpoint, reuse-after-merge, timeouts, and reviewed decisions)."
+    reason: "Verify CI workflow contracts (self-check output assertion, release-scope, failed-first, CPU telemetry, weekly checkpoint, per-lane evidence inputs, timeouts, and reviewed decisions)."
