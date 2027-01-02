@@ -1,10 +1,8 @@
 """Verify CI workflow contracts: self-check output validation, release-scope, failed-first, CPU telemetry, checkpointing, and timeouts."""
 
 import json
-import os
 import shlex
 import shutil
-import stat
 import subprocess
 import tomllib
 from pathlib import Path
@@ -83,7 +81,7 @@ def test_only_selector_and_failed_first_can_read_workflow_attempts(ci_workflow: 
         assert permissions.get("checks", "none") == "none"
 
 
-def test_failed_first_and_runner_cpu_are_wired_in_ci(ci_workflow: dict, tmp_path: Path) -> None:
+def test_failed_first_and_runner_cpu_are_wired_in_ci(ci_workflow: dict) -> None:
     jobs = ci_workflow["jobs"]
     for job_id in ("test", "contracts"):
         assert jobs[job_id]["steps"][0]["uses"] == "gigaverse-app/ci-esta/actions/measure-runner-cpu@v1"
@@ -109,52 +107,54 @@ def test_failed_first_and_runner_cpu_are_wired_in_ci(ci_workflow: dict, tmp_path
         "JUNIT_XML": "${{ runner.temp }}/junit-py${{ matrix.python }}.xml",
     }
 
-    # Exercise the canary bash step with a fake `uv` shim to verify blank-line handling and argument forwarding.
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    capture_file = tmp_path / "captured-args.txt"
-    fake_uv = bin_dir / "uv"
-    fake_uv.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n', encoding="utf-8")
-    fake_uv.chmod(fake_uv.stat().st_mode | stat.S_IXUSR)
-    failures_file = tmp_path / "previous-failures.txt"
-    failures_file.write_text("tests/test_alpha.py\n\ntests/test_beta.py\n", encoding="utf-8")
-    junit_xml = tmp_path / "junit-py3.13.xml"
-
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-        "CAPTURE_FILE": str(capture_file),
-        "FAILURES_FILE": str(failures_file),
-        "JUNIT_XML": str(junit_xml),
-    }
-    result = subprocess.run(
-        [shutil.which("bash") or "bash", "-e"],
-        input=canary["run"].encode("utf-8"),
-        env=env,
-        capture_output=True,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert capture_file.read_text(encoding="utf-8").splitlines() == [
-        "run",
-        "--no-sync",
-        "pytest",
-        "-q",
-        "--no-cov",
-        f"--junitxml={junit_xml}",
-        "--",
-        "tests/test_alpha.py",
-        "tests/test_beta.py",
-    ]
+    # Exercise the canary bash step with a portable Bash `uv` function stub to verify blank-line handling,
+    # argument forwarding, exit-code 5 (no tests collected) fallthrough, and real failure propagation.
+    for fake_exit, expected_rc in ((0, 0), (5, 0), (1, 1)):
+        script = (
+            "FAILURES_FILE=$(mktemp)\n"
+            "CAPTURE_FILE=$(mktemp)\n"
+            'trap \'rm -f "$FAILURES_FILE" "$CAPTURE_FILE"\' EXIT\n'
+            'printf "tests/test_alpha.py\\n\\ntests/test_beta.py\\n" > "$FAILURES_FILE"\n'
+            "JUNIT_XML=/tmp/junit-py3.13.xml\n"
+            f'uv() {{ printf "%s\\n" "$@" > "$CAPTURE_FILE"; return {fake_exit}; }}\n'
+            "rc=0\n"
+            "(\n" + canary["run"] + "\n) || rc=$?\n"
+            'cat "$CAPTURE_FILE"\n'
+            'exit "$rc"\n'
+        )
+        result = subprocess.run(
+            [shutil.which("bash") or "bash", "-e"],
+            input=script.encode("utf-8"),
+            capture_output=True,
+        )
+        assert result.returncode == expected_rc, result.stdout + result.stderr
+        assert result.stdout.decode("utf-8").splitlines() == [
+            "run",
+            "--no-sync",
+            "pytest",
+            "-q",
+            "--no-cov",
+            "--junitxml=/tmp/junit-py3.13.xml",
+            "--",
+            "tests/test_alpha.py",
+            "tests/test_beta.py",
+        ]
 
     full_idx, full_pytest = next(
         (i, s) for i, s in enumerate(test_steps) if "--cov-fail-under=100" in str(s.get("run", ""))
     )
     assert full_idx == canary_idx + 1
-    assert "--junitxml=${{ runner.temp }}/junit-py${{ matrix.python }}.xml" in _compact(full_pytest["run"])
+    assert full_pytest["env"] == {
+        "DRY_LINT_TEST_MINILM_DIR": "${{ runner.temp }}/minilm",
+        "JUNIT_XML": "${{ runner.temp }}/junit-py${{ matrix.python }}.xml",
+    }
+    assert 'rm -f "$JUNIT_XML"' in full_pytest["run"]
+    assert '--junitxml="$JUNIT_XML"' in full_pytest["run"]
 
     upload_idx, upload = next((i, s) for i, s in enumerate(test_steps) if s.get("name") == "Upload JUnit test results")
     assert full_idx < upload_idx < len(test_steps) - 1
     assert upload["if"] == "always()"
+    assert upload["continue-on-error"] is True
     assert upload["uses"] == "actions/upload-artifact@v7"
     assert upload["with"] == {
         "name": "pytest-results-py${{ matrix.python }}",
@@ -308,6 +308,8 @@ def test_weekly_checkpoint_dryer_reuse_and_reviewed_decisions(ci_workflow: dict)
     assert ".github/workflows/weekly-checkpoint.yml" in lint_step["with"]["workflow-files"].splitlines()
 
     dryer = yaml.safe_load(DRYER.read_text(encoding="utf-8"))
+    dryer_triggers = dryer.get("on", dryer.get(True))
+    assert dryer_triggers["pull_request"]["paths"] == dryer_triggers["push"]["paths"]
     dryer_evidence = next(s for s in dryer["jobs"]["select"]["steps"] if s.get("id") == "evidence")
     assert dryer_evidence["uses"] == "gigaverse-app/ci-esta/actions/resolve-lane-evidence@v1"
     assert dryer_evidence["with"]["reuse-after-merge"] == "true"

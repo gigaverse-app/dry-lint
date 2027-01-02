@@ -182,15 +182,22 @@ jobs:
             fi
           done < "$FAILURES_FILE"
           if [ "${#failed_files[@]}" -gt 0 ]; then
-            uv run --no-sync pytest -q --no-cov --junitxml="$JUNIT_XML" -- "${failed_files[@]}"
+            status=0
+            uv run --no-sync pytest -q --no-cov --junitxml="$JUNIT_XML" -- "${failed_files[@]}" || status=$?
+            if [ "$status" -ne 0 ] && [ "$status" -ne 5 ]; then
+              exit "$status"
+            fi
           fi
-      - run: >-
-          uv run --no-sync pytest -q --cov --cov-report=term-missing --cov-fail-under=100
-          --junitxml=${{ runner.temp }}/junit-py${{ matrix.python }}.xml
+      - name: Run full test suite with coverage
         env:
           DRY_LINT_TEST_MINILM_DIR: ${{ runner.temp }}/minilm
+          JUNIT_XML: ${{ runner.temp }}/junit-py${{ matrix.python }}.xml
+        run: |
+          rm -f "$JUNIT_XML"
+          uv run --no-sync pytest -q --cov --cov-report=term-missing --cov-fail-under=100 --junitxml="$JUNIT_XML"
       - name: Upload JUnit test results
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: pytest-results-py${{ matrix.python }}
